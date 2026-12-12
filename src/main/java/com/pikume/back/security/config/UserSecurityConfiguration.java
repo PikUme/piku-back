@@ -42,6 +42,10 @@ public class UserSecurityConfiguration {
 		List<String> permittedPaths = new ArrayList<>(Arrays.asList(
 				"/api/auth/login",
 				"/api/auth/reissue",
+				"/api/auth/google/attempts",
+				"/api/auth/google/attempts/*/cancel",
+				"/api/auth/google/proofs",
+				"/api/auth/google/callback",
 				"/api/auth/signup",
 				"/api/auth/signup/nickname-reservations",
 				"/api/auth/send-verification/sign-up",
@@ -74,7 +78,7 @@ public class UserSecurityConfiguration {
 								new AuthorizationDecision(isMonitoringRequestAllowed(context.getRequest())))
 						.requestMatchers(permittedPaths.toArray(new String[0]))
 						.permitAll()
-						.requestMatchers("/api/auth/me").authenticated()
+						.requestMatchers("/api/auth/me", "/api/users/me/onboarding").authenticated()
 						.requestMatchers("/api/diary/ai/**").authenticated()
 						.requestMatchers(HttpMethod.GET,
 								"/api/diary",

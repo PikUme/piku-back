@@ -9,6 +9,7 @@ import com.pikume.back.user.auth.application.port.out.AuthenticationTokenPort;
 import com.pikume.back.user.auth.application.port.out.PasswordProtectionPort;
 import com.pikume.back.user.auth.application.port.out.RefreshSessionPort;
 import org.junit.jupiter.api.DisplayName;
+import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.Test;
 
 import java.util.Optional;
@@ -43,8 +44,45 @@ class UserLoginServiceTest {
 
 		assertThat(result.accessToken()).isEqualTo("access");
 		assertThat(result.userInfo().nickname()).isEqualTo("pikume");
-		then(sessions).should().storeSession(new RefreshSessionPort.RefreshSession(
-				"user-1-device-1", "refresh", "user-1"));
+		assertThat(result.userInfo().onboardingRequired()).isFalse();
+		ArgumentCaptor<RefreshSessionPort.RefreshSession> sessionCaptor = ArgumentCaptor.forClass(RefreshSessionPort.RefreshSession.class);
+		then(sessions).should().storeSession(sessionCaptor.capture());
+		assertThat(sessionCaptor.getValue().key()).isEqualTo("user-1-device-1");
+		then(tokens).should().generateAccessToken("user-1");
+		then(tokens).should().generateRefreshToken();
+	}
+
+	@Test
+	@DisplayName("인증된 가입 상태를 응답 모델에 전달한다")
+	void returnsOnboardingRequiredStatus() {
+		given(users.queryUserIdentityByEmail("user@example.com")).willReturn(Optional.of(
+				new UserIdentityView(
+						"user-1", "protected", "temporary",
+						new UserAvatarReference("avatar", false, false), true)));
+		given(passwords.matches("raw", "protected")).willReturn(true);
+		given(tokens.generateAccessToken("user-1")).willReturn("access");
+		given(tokens.generateRefreshToken()).willReturn("refresh");
+
+		var result = service.login(new LoginCommand("user@example.com", "raw", "device-1"));
+
+		assertThat(result.userInfo().onboardingRequired()).isTrue();
+	}
+
+	@Test
+	@DisplayName("Device-Id가 없는 Web 로그인은 기존 refresh 세션 키를 유지한다")
+	void preservesRefreshSessionKeyWhenDeviceIdIsAbsent() {
+		given(users.queryUserIdentityByEmail("user@example.com")).willReturn(Optional.of(
+				new UserIdentityView("user-1", "protected", "pikume",
+						new UserAvatarReference("avatar", false, false))));
+		given(passwords.matches("raw", "protected")).willReturn(true);
+		given(tokens.generateAccessToken("user-1")).willReturn("access");
+		given(tokens.generateRefreshToken()).willReturn("refresh");
+
+		service.login(new LoginCommand("user@example.com", "raw", null));
+
+		ArgumentCaptor<RefreshSessionPort.RefreshSession> sessionCaptor = ArgumentCaptor.forClass(RefreshSessionPort.RefreshSession.class);
+		then(sessions).should().storeSession(sessionCaptor.capture());
+		assertThat(sessionCaptor.getValue().key()).isEqualTo("user-1-null");
 	}
 
 	@Test
@@ -58,6 +96,21 @@ class UserLoginServiceTest {
 
 		assertThatThrownBy(() -> service.login(new LoginCommand("user@example.com", "wrong", "device-1")))
 				.isInstanceOf(InvalidCredentialsException.class);
+		then(tokens).shouldHaveNoInteractions();
+		then(sessions).shouldHaveNoInteractions();
+	}
+
+	@Test
+	@DisplayName("비밀번호가 없는 회원의 이메일 로그인을 자격 증명 오류로 거절한다")
+	void rejectsLoginForUserWithoutPassword() {
+		given(users.queryUserIdentityByEmail("user@example.com")).willReturn(Optional.of(
+				new UserIdentityView(
+						"user-1", null, "pikume",
+						new UserAvatarReference("avatar", false, false))));
+
+		assertThatThrownBy(() -> service.login(new LoginCommand("user@example.com", "raw", "device-1")))
+				.isInstanceOf(InvalidCredentialsException.class);
+		then(passwords).shouldHaveNoInteractions();
 		then(tokens).shouldHaveNoInteractions();
 		then(sessions).shouldHaveNoInteractions();
 	}
