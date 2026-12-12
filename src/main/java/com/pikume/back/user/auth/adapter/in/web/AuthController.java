@@ -1,12 +1,15 @@
 package com.pikume.back.user.auth.adapter.in.web;
 
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import com.pikume.back.global.dto.MessageResponse;
@@ -44,14 +47,18 @@ public class AuthController {
 
 	@Operation(summary = "회원가입", description = "이메일, 비밀번호, 닉네임으로 회원가입을 진행합니다.")
 	@ApiResponses(value = {
-			@ApiResponse(responseCode = "201", description = "회원가입 성공"),
-			@ApiResponse(responseCode = "400", description = "잘못된 요청")
+			@ApiResponse(responseCode = "201", description = "회원가입 성공",
+					content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+							schema = @Schema(implementation = MessageResponse.class))),
+			@ApiResponse(responseCode = "400", description = "잘못된 요청",
+					content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
+							schema = @Schema(implementation = SignupProblemDetail.class)))
 	})
 	@PostMapping("/signup")
 	public ResponseEntity<?> signup(@Valid @RequestBody SignupRequest dto) {
 		signUpUseCase.signUp(new SignUpCommand(
 				dto.getEmail(), dto.getPassword(), dto.getNickname(), dto.getFixedCharacterId(),
-				dto.getEmailVerificationToken()));
+				dto.getEmailVerificationToken(), dto.termsAccepted(), dto.privacyAccepted()));
 		return ResponseEntity.status(HttpStatus.CREATED).body(new MessageResponse("회원가입 성공"));
 	}
 
@@ -117,5 +124,27 @@ public class AuthController {
 	@GetMapping("/email-domains")
 	public ResponseEntity<List<String>> getAllowedEmailDomains() {
 		return ResponseEntity.ok(queryAllowedEmailUseCase.queryAllowedEmailDomains());
+	}
+
+	@Schema(name = "SignupProblemDetail", description = "회원가입 요청 오류")
+	public static class SignupProblemDetail {
+		@Schema(description = "문제 유형 URI", format = "uri", requiredMode = Schema.RequiredMode.REQUIRED)
+		public String type;
+
+		@Schema(description = "문제 제목", requiredMode = Schema.RequiredMode.REQUIRED)
+		public String title;
+
+		@Schema(description = "HTTP 상태 코드", requiredMode = Schema.RequiredMode.REQUIRED)
+		public Integer status;
+
+		@Schema(description = "문제 상세", requiredMode = Schema.RequiredMode.REQUIRED)
+		public String detail;
+
+		@Schema(description = "요청 경로", format = "uri-reference", requiredMode = Schema.RequiredMode.REQUIRED)
+		public String instance;
+
+		@Schema(description = "필드 경로별 검증 오류. 검증 실패에만 포함될 수 있습니다.",
+				requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+		public Map<String, String> fieldErrors;
 	}
 }

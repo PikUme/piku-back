@@ -103,7 +103,7 @@ class NicknameWebContractTest {
 		resolveObjectUrlPort = mock(ResolveObjectUrlPort.class);
 
 		QueryAllowedEmailUseCase queryAllowedEmailUseCase = mock(QueryAllowedEmailUseCase.class);
-		SignUpTransactionPort signUpTransactionPort = userAccountStore::recordUserAccount;
+		SignUpTransactionPort signUpTransactionPort = (user, acceptedAt) -> userAccountStore.recordUserAccount(user);
 		NicknameReservationStorePort reservationStore = nicknameReservationStorePort;
 		given(reservationStore.isReservedByOther(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
 				.willReturn(false);
@@ -171,7 +171,7 @@ class NicknameWebContractTest {
 			mockMvc.perform(post("/api/auth/signup")
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("""
-								{"email":"user@example.com","password":"abc@123","nickname":" 12345678901234567890 ","fixedCharacterId":1,"emailVerificationToken":"signup-proof-token"}
+								{"email":"user@example.com","password":"abc@123","nickname":" 12345678901234567890 ","fixedCharacterId":1,"emailVerificationToken":"signup-proof-token","agreements":{"terms":true,"privacy":true}}
 								"""))
 					.andExpect(status().isCreated())
 					.andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
@@ -187,7 +187,7 @@ class NicknameWebContractTest {
 			ResultActions result = mockMvc.perform(post("/api/auth/signup")
 					.contentType(MediaType.APPLICATION_JSON)
 					.content("""
-							{"email":"user@example.com","password":"abc@123","nickname":"%s","fixedCharacterId":1,"emailVerificationToken":"signup-proof-token"}
+							{"email":"user@example.com","password":"abc@123","nickname":"%s","fixedCharacterId":1,"emailVerificationToken":"signup-proof-token","agreements":{"terms":true,"privacy":true}}
 							""".formatted(nickname)));
 
 			assertValidationProblem(result, detail, "/api/auth/signup");
@@ -199,7 +199,7 @@ class NicknameWebContractTest {
 			ResultActions result = mockMvc.perform(post("/api/auth/signup")
 					.contentType(MediaType.APPLICATION_JSON)
 					.content("""
-							{"email":"user@example.com","password":"abc@123","fixedCharacterId":1,"emailVerificationToken":"signup-proof-token"}
+							{"email":"user@example.com","password":"abc@123","fixedCharacterId":1,"emailVerificationToken":"signup-proof-token","agreements":{"terms":true,"privacy":true}}
 							"""));
 
 			assertValidationProblem(result, "닉네임은 필수 값입니다.", "/api/auth/signup");
@@ -214,7 +214,7 @@ class NicknameWebContractTest {
 			mockMvc.perform(post("/api/auth/signup")
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("""
-								{"email":"user@example.com","password":"abc@123","nickname":" 중복닉 ","fixedCharacterId":1,"emailVerificationToken":"signup-proof-token"}
+								{"email":"user@example.com","password":"abc@123","nickname":" 중복닉 ","fixedCharacterId":1,"emailVerificationToken":"signup-proof-token","agreements":{"terms":true,"privacy":true}}
 								"""))
 					.andExpect(status().isConflict())
 					.andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))

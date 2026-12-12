@@ -9,17 +9,20 @@ import static org.mockito.Mockito.verify;
 
 import com.pikume.back.user.adapter.out.persistence.UserAccountPersistenceAdapter;
 import com.pikume.back.user.adapter.out.persistence.UserJpaRepository;
+import com.pikume.back.user.adapter.out.persistence.UserAgreementPersistenceAdapter;
 import com.pikume.back.user.adapter.out.persistence.UserPersistenceAdapter;
 import com.pikume.back.user.adapter.out.persistence.MySqlNicknameIdentityAdapter;
 import com.pikume.back.user.adapter.out.cache.RedisNicknameReservationAdapter;
 import com.pikume.back.user.application.port.out.CheckUserUniquenessPort;
 import com.pikume.back.user.application.port.out.LoadUserForPasswordResetPort;
 import com.pikume.back.user.application.port.out.RecordUserAccountPort;
+import com.pikume.back.user.application.port.out.RecordUserAgreementsPort;
 import com.pikume.back.user.application.port.out.NicknameReservationStorePort;
 import com.pikume.back.user.application.service.UserProfileCommandService;
 import com.pikume.back.user.application.port.out.ResolveFixedCharacterAvatarPort;
 import com.pikume.back.user.domain.vo.Nickname;
 import com.pikume.back.user.auth.adapter.out.cache.RedisEmailVerificationAdapter;
+import com.pikume.back.user.auth.application.exception.AuthErrorCode;
 import com.pikume.back.user.auth.application.exception.AuthException;
 import com.pikume.back.user.auth.application.port.out.CheckSignUpCharacterSelectionPort;
 import com.pikume.back.user.auth.application.port.out.EmailVerificationOperationsAlertPort;
@@ -39,17 +42,20 @@ import com.pikume.back.user.auth.application.dto.SignUpCommand;
 import com.pikume.back.user.auth.application.dto.SignupEmailProof;
 import com.pikume.back.user.application.dto.NicknameReservationResult;
 import com.pikume.back.user.domain.User;
+import com.pikume.back.user.domain.UserAgreementAcceptance;
 import com.pikume.back.user.domain.exception.NicknameAlreadyExistsException;
 import com.pikume.back.user.domain.service.PasswordPolicy;
 import com.pikume.back.user.domain.vo.Email;
 import java.util.Optional;
 import java.util.UUID;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.List;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -73,7 +79,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 @DataJpaTest(properties = {"spring.flyway.enabled=false", "spring.jpa.hibernate.ddl-auto=create-drop"})
 @Testcontainers
-@Import({UserPersistenceAdapter.class, UserAccountPersistenceAdapter.class, SignUpTransactionAdapter.class})
+@Import({UserPersistenceAdapter.class, UserAccountPersistenceAdapter.class, UserAgreementPersistenceAdapter.class,
+		SignUpTransactionAdapter.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class SignUpRedisMySqlIntegrationTest {
 
@@ -130,6 +137,7 @@ class SignUpRedisMySqlIntegrationTest {
 
 	@BeforeEach
 	void clearDatabase() {
+		jdbcTemplate.update("DELETE FROM user_agreements");
 		users.deleteAllInBatch();
 	}
 
@@ -202,7 +210,7 @@ class SignUpRedisMySqlIntegrationTest {
 			public void updateProfileFields(String userId, String nickname, Long characterId) {
 				throw new UnsupportedOperationException();
 			}
-		}, transactionManager);
+		}, mock(RecordUserAgreementsPort.class), transactionManager);
 
 		assertThatThrownBy(() -> authService(proofStore, mock(EmailVerificationOperationsAlertPort.class),
 				insertThenFail, reservations).signUp(command(email, "rollback-name")))
@@ -215,9 +223,72 @@ class SignUpRedisMySqlIntegrationTest {
 	}
 
 	@Test
+	void privacyAgreementInsertFailureRollsBackAndAllowsRetryWithTheSameRedisProofAndHold() {
+		String email = "privacy-rollback@example.com";
+		String nickname = "privacy-rollback";
+		RedisEmailVerificationAdapter proofDelegate = new RedisEmailVerificationAdapter(redis);
+		verifyCode(proofDelegate, email, "123456");
+		String owner = "signup:" + EmailVerificationService.hash(email);
+		NicknameReservationStorePort reservationDelegate = new RedisNicknameReservationAdapter(redis);
+		String nicknameKey = new MySqlNicknameIdentityAdapter(jdbcTemplate).keyFor(new Nickname(nickname));
+		NicknameReservationResult hold = reservationDelegate.reserve(owner, nicknameKey, nickname);
+		AtomicBoolean nicknameCleanupObservedCommittedUser = new AtomicBoolean();
+		AtomicBoolean proofCleanupObservedCommittedUser = new AtomicBoolean();
+		NicknameReservationStorePort observedReservations = new ObservedReservationStore(reservationDelegate, () ->
+				nicknameCleanupObservedCommittedUser.set(users.findByEmail(new Email(email)).isPresent()
+						&& !org.springframework.transaction.support.TransactionSynchronizationManager
+								.isActualTransactionActive()));
+		EmailVerificationStorePort observedProofStore = new DelegatingStore(proofDelegate) {
+			@Override
+			public boolean removeProofIfVersionMatches(String emailKey, String version) {
+				proofCleanupObservedCommittedUser.set(users.findByEmail(new Email(email)).isPresent()
+						&& !org.springframework.transaction.support.TransactionSynchronizationManager
+								.isActualTransactionActive());
+				return super.removeProofIfVersionMatches(emailKey, version);
+			}
+		};
+		SignUpCommand signupCommand = command(email, nickname);
+		AuthService signup = authService(observedProofStore, mock(EmailVerificationOperationsAlertPort.class),
+				transactions, observedReservations);
+
+		jdbcTemplate.execute("ALTER TABLE user_agreements ADD CONSTRAINT chk_fail_privacy_agreement "
+				+ "CHECK (agreement_type <> 'PRIVACY')");
+		try {
+			assertThatThrownBy(() -> signup.signUp(signupCommand))
+					.satisfies(exception -> assertThat(rootCause(exception).getMessage())
+							.contains("chk_fail_privacy_agreement"));
+			assertThat(users.findByEmail(new Email(email))).isEmpty();
+			assertThat(users.count()).isZero();
+			assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM user_agreements", Integer.class)).isZero();
+			assertThat(proofDelegate.loadProof(EmailVerificationService.hash(email),
+					EmailVerificationService.hash(SIGNUP_TOKEN))).isPresent();
+			assertThat(reservationDelegate.load(owner)).contains(hold);
+		} finally {
+			jdbcTemplate.execute("ALTER TABLE user_agreements DROP CHECK chk_fail_privacy_agreement");
+		}
+
+		assertThat(proofDelegate.loadProof(EmailVerificationService.hash(email),
+				EmailVerificationService.hash(SIGNUP_TOKEN))).isPresent();
+		assertThat(reservationDelegate.load(owner)).contains(hold);
+		LocalDateTime beforeRetry = LocalDateTime.now(ZoneOffset.UTC);
+		signup.signUp(signupCommand);
+		LocalDateTime afterRetry = LocalDateTime.now(ZoneOffset.UTC);
+
+		User saved = users.findByEmail(new Email(email)).orElseThrow();
+		assertThat(users.count()).isEqualTo(1);
+		assertCurrentSignupAgreements(saved.getId(), beforeRetry, afterRetry);
+		assertThat(proofDelegate.loadProof(EmailVerificationService.hash(email),
+				EmailVerificationService.hash(SIGNUP_TOKEN))).isEmpty();
+		assertThat(reservationDelegate.load(owner)).isEmpty();
+		assertThat(nicknameCleanupObservedCommittedUser).isTrue();
+		assertThat(proofCleanupObservedCommittedUser).isTrue();
+	}
+
+	@Test
 	void profileReservationBlocksSignupThroughRealRedisWithoutDatabaseMutex() {
 		String userId = transactions.register(
-				new User("profile-race@example.com", "password-hash", "profile-before", 1L)).getId();
+				new User("profile-race@example.com", "password-hash", "profile-before", 1L),
+				UserAgreementAcceptance.forSignup(true, true)).getId();
 		String email = "signup-race@example.com";
 		RedisEmailVerificationAdapter proofStore = new RedisEmailVerificationAdapter(redis);
 		verifyCode(proofStore, email, "123456");
@@ -249,7 +320,7 @@ class SignUpRedisMySqlIntegrationTest {
 		NicknameReservationResult holdA = reservations.reserve(ownerA, nicknameKey, "expiry-race");
 		CountDownLatch signupReachedInsert = new CountDownLatch(1);
 		CountDownLatch allowInsert = new CountDownLatch(1);
-		SignUpTransactionPort delayedInsert = user -> {
+		SignUpTransactionPort delayedInsert = (user, acceptedAt) -> {
 			signupReachedInsert.countDown();
 			try {
 				if (!allowInsert.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("Signup insert was not released");
@@ -257,7 +328,7 @@ class SignUpRedisMySqlIntegrationTest {
 				Thread.currentThread().interrupt();
 				throw new IllegalStateException(exception);
 			}
-			return transactions.register(user);
+			return transactions.register(user, acceptedAt);
 		};
 		AuthService signupA = authService(proofA, mock(EmailVerificationOperationsAlertPort.class), delayedInsert,
 				reservations);
@@ -293,7 +364,8 @@ class SignUpRedisMySqlIntegrationTest {
 	@Test
 	void databaseConflictRollsBackSignupAndLeavesActualRedisProofForRetry() {
 		String email = "rollback@example.com";
-		transactions.register(new User("existing@example.com", "password-hash", "taken-nickname", 1L));
+		transactions.register(new User("existing@example.com", "password-hash", "taken-nickname", 1L),
+				UserAgreementAcceptance.forSignup(true, true));
 		RedisEmailVerificationAdapter store = new RedisEmailVerificationAdapter(redis);
 		verifyCode(store, email, "123456");
 		AuthService signup = authService(store, mock(EmailVerificationOperationsAlertPort.class));
@@ -306,7 +378,7 @@ class SignUpRedisMySqlIntegrationTest {
 	}
 
 	@Test
-	void concurrentSignupWithTheSameVerifiedEmailCreatesOneMysqlAccount() throws Exception {
+	void concurrentSignupWithTheSameVerifiedEmailStoresOnlyTheWinningUsersAgreementHistory() throws Exception {
 		String email = "concurrent@example.com";
 		RedisEmailVerificationAdapter delegate = new RedisEmailVerificationAdapter(redis);
 		verifyCode(delegate, email, "123456");
@@ -325,15 +397,30 @@ class SignUpRedisMySqlIntegrationTest {
 			}
 		};
 		AuthService signup = authService(bothReadTheProof, mock(EmailVerificationOperationsAlertPort.class));
+		LocalDateTime beforeConcurrentSignup = LocalDateTime.now(ZoneOffset.UTC);
+		List<SignupOutcome> outcomes;
 		try {
 			var first = executor.submit(() -> trySignup(signup, command(email, "concurrent-one"), start));
 			var second = executor.submit(() -> trySignup(signup, command(email, "concurrent-two"), start));
-			assertThat(java.util.List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS)))
-					.containsExactlyInAnyOrder("created", "email-conflict");
-			assertThat(users.count()).isEqualTo(1);
+			outcomes = List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS));
 		} finally {
 			executor.shutdownNow();
 		}
+
+		LocalDateTime afterConcurrentSignup = LocalDateTime.now(ZoneOffset.UTC);
+		assertThat(outcomes).filteredOn(outcome -> outcome.errorCode() == null).hasSize(1);
+		assertThat(outcomes).filteredOn(outcome -> outcome.errorCode() != null)
+				.extracting(SignupOutcome::errorCode).containsExactly(AuthErrorCode.EMAIL_ALREADY_EXISTS);
+
+		String winningNickname = outcomes.stream()
+				.filter(outcome -> outcome.errorCode() == null)
+				.findFirst()
+				.orElseThrow()
+				.nickname();
+		User saved = users.findByEmail(new Email(email)).orElseThrow();
+		assertThat(saved.getNickname()).isEqualTo(winningNickname);
+		assertThat(users.count()).isEqualTo(1);
+		assertCurrentSignupAgreements(saved.getId(), beforeConcurrentSignup, afterConcurrentSignup);
 	}
 
 	@Test
@@ -433,18 +520,46 @@ class SignUpRedisMySqlIntegrationTest {
 				.isEqualTo(EmailVerificationStorePort.VerificationStatus.VERIFIED);
 	}
 
-	private static String trySignup(AuthService signup, SignUpCommand command, CyclicBarrier start) throws Exception {
+	private void assertCurrentSignupAgreements(String userId, LocalDateTime notBefore, LocalDateTime notAfter) {
+		assertThat(jdbcTemplate.queryForList(
+				"SELECT agreement_type FROM user_agreements WHERE user_id = ? ORDER BY agreement_type",
+				String.class, userId)).containsExactly("PRIVACY", "TERMS");
+		assertThat(jdbcTemplate.queryForList(
+				"SELECT agreement_version FROM user_agreements WHERE user_id = ? ORDER BY agreement_type",
+				String.class, userId)).containsOnly("2025-07-24");
+		List<LocalDateTime> acceptedAtValues = jdbcTemplate.queryForList(
+				"SELECT accepted_at FROM user_agreements WHERE user_id = ? ORDER BY agreement_type",
+				LocalDateTime.class, userId);
+		assertThat(acceptedAtValues).hasSize(2);
+		assertThat(acceptedAtValues).containsOnly(acceptedAtValues.get(0));
+		assertThat(acceptedAtValues.get(0)).isBetween(notBefore.minusSeconds(1), notAfter.plusSeconds(1));
+		assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM user_agreements", Integer.class)).isEqualTo(2);
+	}
+
+	private static Throwable rootCause(Throwable throwable) {
+		Throwable current = throwable;
+		while (current.getCause() != null) {
+			current = current.getCause();
+		}
+		return current;
+	}
+
+	private static SignupOutcome trySignup(AuthService signup, SignUpCommand command, CyclicBarrier start)
+			throws Exception {
 		start.await();
 		try {
 			signup.signUp(command);
-			return "created";
+			return new SignupOutcome(command.nickname(), null);
 		} catch (AuthException exception) {
-			return "email-conflict";
+			return new SignupOutcome(command.nickname(), exception.getErrorCode());
 		}
 	}
 
+	private record SignupOutcome(String nickname, AuthErrorCode errorCode) {
+	}
+
 	private static SignUpCommand command(String email, String nickname) {
-		return new SignUpCommand(email, "abc@123", nickname, 1L, SIGNUP_TOKEN);
+		return new SignUpCommand(email, "abc@123", nickname, 1L, SIGNUP_TOKEN, true, true);
 	}
 
 	private abstract static class DelegatingStore implements EmailVerificationStorePort {
