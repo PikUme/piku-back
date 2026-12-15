@@ -10,6 +10,7 @@
 - When changing existing APIs incrementally, prefer a documented migration path toward Problem Details rather than creating another response shape.
 - During code review, treat new or changed API error responses that diverge from RFC 9457 / Problem Details as review findings unless a documented backward compatibility exception exists.
 - During code review, also evaluate whether changes respect DDD + hexagonal architecture boundaries and whether naming is precise and intention-revealing.
+- For implementation and code review, apply the [encapsulation and design simplicity checks](docs/standards/engineering-workflow.md#캡슐화-및-설계-단순성).
 - Architecture and package guidance live under `docs/architecture/`.
 - Standards and engineering policies live under `docs/standards/`.
 - Product and feature design docs live under `docs/product-specs/`.
