@@ -6,6 +6,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.MediaType;
@@ -34,7 +35,9 @@ import com.pikume.back.user.auth.domain.vo.VerificationType;
 import java.util.List;
 import java.util.Optional;
 import java.time.LocalDateTime;
+import java.util.Objects;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.doNothing;
@@ -131,7 +134,9 @@ class AuthControllerTest {
 						.content("{\"email\":\"\"}"))
 				.andExpect(status().isBadRequest())
 				.andExpect(jsonPath("$.status").value(400))
-				.andExpect(jsonPath("$.fieldErrors.email").exists());
+				.andExpect(jsonPath("$.fieldErrors.email").exists())
+				.andExpect(jsonPath("$.fieldErrors['agreements.terms']").doesNotExist())
+				.andExpect(jsonPath("$.fieldErrors['agreements.privacy']").doesNotExist());
 
 		then(emailVerificationUseCase).shouldHaveNoInteractions();
 	}
@@ -289,7 +294,7 @@ class AuthControllerTest {
 	@Test
 	@DisplayName("POST /api/auth/signup은 성공 시 MessageResponse를 반환한다")
 	void signupReturnsMessageResponseWhenSuccessful() throws Exception {
-		SignupRequest request = new SignupRequest("user@example.com", "abc@123", "pikume", 1L, "signup-proof-token");
+		SignupRequest request = signupRequest("user@example.com", "abc@123", "pikume", 1L);
 		doNothing().when(signUpUseCase).signUp(any(SignUpCommand.class));
 
 		mockMvc.perform(post("/api/auth/signup")
@@ -300,30 +305,71 @@ class AuthControllerTest {
 	}
 
 	@Test
+	@DisplayName("POST /api/auth/signup은 명시적 null 동의를 선택하지 않은 값으로 전달한다")
+	void signupMapsExplicitNullAgreementsToUnselected() throws Exception {
+		assertConsentSelectionsParsed(
+				"{\"email\":\"user@example.com\",\"password\":\"abc@123\",\"nickname\":\"pikume\",\"fixedCharacterId\":1,\"emailVerificationToken\":\"signup-proof-token\",\"agreements\":null}",
+				false, false);
+	}
+
+	@Test
+	@DisplayName("POST /api/auth/signup은 동의 필드가 없으면 미선택으로 전달한다")
+	void signupMapsMissingAgreementsToUnselected() throws Exception {
+		assertConsentSelectionsParsed(
+				"{\"email\":\"user@example.com\",\"password\":\"abc@123\",\"nickname\":\"pikume\",\"fixedCharacterId\":1,\"emailVerificationToken\":\"signup-proof-token\"}",
+				false, false);
+	}
+
+	@Test
+	@DisplayName("POST /api/auth/signup은 false 동의 값을 그대로 전달한다")
+	void signupMapsFalseConsentToUnselected() throws Exception {
+		assertConsentSelectionsParsed(
+				"{\"email\":\"user@example.com\",\"password\":\"abc@123\",\"nickname\":\"pikume\",\"fixedCharacterId\":1,\"emailVerificationToken\":\"signup-proof-token\",\"agreements\":{\"terms\":true,\"privacy\":false}}",
+				true, false);
+	}
+
+	@Test
+	@DisplayName("POST /api/auth/signup은 일부 동의만 보낸 선택을 전달한다")
+	void signupMapsPartialAgreementsToSelections() throws Exception {
+		assertConsentSelectionsParsed(
+				"{\"email\":\"user@example.com\",\"password\":\"abc@123\",\"nickname\":\"pikume\",\"fixedCharacterId\":1,\"emailVerificationToken\":\"signup-proof-token\",\"agreements\":{\"terms\":true}}",
+				true, false);
+	}
+
+	@Test
+	@DisplayName("POST /api/auth/signup은 문자열과 숫자를 선택으로 전달하지 않는다")
+	void signupMapsStringAndNumberConsentValuesToUnselected() throws Exception {
+		assertConsentSelectionsParsed(
+				"{\"email\":\"user@example.com\",\"password\":\"abc@123\",\"nickname\":\"pikume\",\"fixedCharacterId\":1,\"emailVerificationToken\":\"signup-proof-token\",\"agreements\":{\"terms\":\"true\",\"privacy\":1}}",
+				false, false);
+	}
+
+	@Test
 	@DisplayName("POST /api/auth/signup은 비어 있지 않은 이메일을 Use Case에 위임한다")
 	void signupDelegatesNonBlankEmail() throws Exception {
-		SignupRequest request = new SignupRequest("PRIVATE-INVALID-EMAIL", "abc@123", "pikume", 1L, "signup-proof-token");
+		SignupRequest request = signupRequest("PRIVATE-INVALID-EMAIL", "abc@123", "pikume", 1L);
 
 		mockMvc.perform(post("/api/auth/signup")
 						.contentType(MediaType.APPLICATION_JSON)
 						.content(objectMapper.writeValueAsString(request)))
 				.andExpect(status().isCreated());
 
-		then(signUpUseCase).should().signUp(
-				new SignUpCommand("PRIVATE-INVALID-EMAIL", "abc@123", "pikume", 1L, "signup-proof-token"));
+		assertSignupDelegated(request);
 	}
 
 	@Test
 	@DisplayName("POST /api/auth/signup은 빈 이메일을 validation Problem Details로 거부한다")
 	void signupRejectsBlankEmail() throws Exception {
-		SignupRequest request = new SignupRequest("", "abc@123", "pikume", 1L, "signup-proof-token");
+		SignupRequest request = signupRequest("", "abc@123", "pikume", 1L);
 
 		mockMvc.perform(post("/api/auth/signup")
 						.contentType(MediaType.APPLICATION_JSON)
 						.content(objectMapper.writeValueAsString(request)))
 				.andExpect(status().isBadRequest())
 				.andExpect(jsonPath("$.status").value(400))
-				.andExpect(jsonPath("$.fieldErrors.email").exists());
+				.andExpect(jsonPath("$.fieldErrors.email").exists())
+				.andExpect(jsonPath("$.fieldErrors['agreements.terms']").doesNotExist())
+				.andExpect(jsonPath("$.fieldErrors['agreements.privacy']").doesNotExist());
 
 		then(signUpUseCase).shouldHaveNoInteractions();
 	}
@@ -336,7 +382,25 @@ class AuthControllerTest {
 					.content("{\"email\":\"user@example.com\",\"password\":\"abc@123\",\"nickname\":\"pikume\",\"fixedCharacterId\":1}"))
 				.andExpect(status().isBadRequest())
 				.andExpect(jsonPath("$.status").value(400))
-				.andExpect(jsonPath("$.fieldErrors.emailVerificationToken").exists());
+				.andExpect(jsonPath("$.fieldErrors.emailVerificationToken").exists())
+				.andExpect(jsonPath("$.fieldErrors['agreements.terms']")
+						.value("이용약관에 동의해 주세요."))
+				.andExpect(jsonPath("$.fieldErrors['agreements.privacy']")
+						.value("개인정보 처리방침에 동의해 주세요."));
+
+		then(signUpUseCase).shouldHaveNoInteractions();
+	}
+
+	@Test
+	@DisplayName("POST /api/auth/signup은 유효한 동의로 토큰 오류에 동의 필드 오류를 추가하지 않는다")
+	void signupRejectsMissingEmailVerificationTokenWithoutConsentErrors() throws Exception {
+		mockMvc.perform(post("/api/auth/signup")
+					.contentType(MediaType.APPLICATION_JSON)
+					.content("{\"email\":\"user@example.com\",\"password\":\"abc@123\",\"nickname\":\"pikume\",\"fixedCharacterId\":1,\"agreements\":{\"terms\":true,\"privacy\":true}}"))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.fieldErrors.emailVerificationToken").exists())
+				.andExpect(jsonPath("$.fieldErrors['agreements.terms']").doesNotExist())
+				.andExpect(jsonPath("$.fieldErrors['agreements.privacy']").doesNotExist());
 
 		then(signUpUseCase).shouldHaveNoInteractions();
 	}
@@ -344,7 +408,7 @@ class AuthControllerTest {
 	@Test
 	@DisplayName("POST /api/auth/signup은 빈 비밀번호를 validation Problem Details로 거부한다")
 	void signupRejectsBlankPassword() throws Exception {
-		SignupRequest request = new SignupRequest("user@example.com", "", "pikume", 1L, "signup-proof-token");
+		SignupRequest request = signupRequest("user@example.com", "", "pikume", 1L);
 
 		mockMvc.perform(post("/api/auth/signup")
 						.contentType(MediaType.APPLICATION_JSON)
@@ -359,35 +423,33 @@ class AuthControllerTest {
 	@Test
 	@DisplayName("POST /api/auth/signup은 비어 있지 않은 비밀번호를 Use Case에 위임한다")
 	void signupDelegatesNonBlankPassword() throws Exception {
-		SignupRequest request = new SignupRequest("user@example.com", "plainPassword", "pikume", 1L, "signup-proof-token");
+		SignupRequest request = signupRequest("user@example.com", "plainPassword", "pikume", 1L);
 
 		mockMvc.perform(post("/api/auth/signup")
 						.contentType(MediaType.APPLICATION_JSON)
 						.content(objectMapper.writeValueAsString(request)))
 				.andExpect(status().isCreated());
 
-		then(signUpUseCase).should().signUp(
-				new SignUpCommand("user@example.com", "plainPassword", "pikume", 1L, "signup-proof-token"));
+		assertSignupDelegated(request);
 	}
 
 	@Test
 	@DisplayName("POST /api/auth/signup은 닉네임 원문의 길이 검증을 Use Case에 위임한다")
 	void signupDelegatesRawNicknameValidation() throws Exception {
-		SignupRequest request = new SignupRequest("user@example.com", "abc@123", " 12345678901234567890 ", 1L, "signup-proof-token");
+		SignupRequest request = signupRequest("user@example.com", "abc@123", " 12345678901234567890 ", 1L);
 
 		mockMvc.perform(post("/api/auth/signup")
 						.contentType(MediaType.APPLICATION_JSON)
 						.content(objectMapper.writeValueAsString(request)))
 				.andExpect(status().isCreated());
 
-		then(signUpUseCase).should().signUp(
-				new SignUpCommand("user@example.com", "abc@123", " 12345678901234567890 ", 1L, "signup-proof-token"));
+		assertSignupDelegated(request);
 	}
 
 	@Test
 	@DisplayName("POST /api/auth/signup은 AuthException 발생 시 Problem Details를 반환한다")
 	void signupReturnsProblemDetailWhenAuthExceptionOccurs() throws Exception {
-		SignupRequest request = new SignupRequest("user@example.com", "abc@123", "pikume", 1L, "signup-proof-token");
+		SignupRequest request = signupRequest("user@example.com", "abc@123", "pikume", 1L);
 		willThrow(new AuthException(AuthErrorCode.EMAIL_ALREADY_EXISTS))
 				.given(signUpUseCase)
 				.signUp(any(SignUpCommand.class));
@@ -406,7 +468,7 @@ class AuthControllerTest {
 	@Test
 	@DisplayName("POST /api/auth/signup은 Application 이메일 정책 오류를 전용 Problem Details로 반환한다")
 	void signupReturnsInvalidEmailProblemDetail() throws Exception {
-		SignupRequest request = new SignupRequest("user@example.com", "abc@123", "pikume", 1L, "signup-proof-token");
+		SignupRequest request = signupRequest("user@example.com", "abc@123", "pikume", 1L);
 		willThrow(new AuthException(AuthErrorCode.INVALID_EMAIL))
 				.given(signUpUseCase)
 				.signUp(any(SignUpCommand.class));
@@ -424,7 +486,7 @@ class AuthControllerTest {
 	@Test
 	@DisplayName("POST /api/auth/signup은 Application 비밀번호 정책 오류를 전용 Problem Details로 반환한다")
 	void signupReturnsInvalidPasswordProblemDetail() throws Exception {
-		SignupRequest request = new SignupRequest("user@example.com", "abc@123", "pikume", 1L, "signup-proof-token");
+		SignupRequest request = signupRequest("user@example.com", "abc@123", "pikume", 1L);
 		willThrow(new AuthException(AuthErrorCode.INVALID_PASSWORD))
 				.given(signUpUseCase)
 				.signUp(any(SignUpCommand.class));
@@ -442,7 +504,7 @@ class AuthControllerTest {
 	@Test
 	@DisplayName("POST /api/auth/signup은 존재하지 않는 고정 캐릭터면 Problem Details를 반환한다")
 	void signupReturnsProblemDetailWhenFixedCharacterNotFound() throws Exception {
-		SignupRequest request = new SignupRequest("user@example.com", "abc@123", "pikume", 999L, "signup-proof-token");
+		SignupRequest request = signupRequest("user@example.com", "abc@123", "pikume", 999L);
 		willThrow(new AuthException(AuthErrorCode.FIXED_CHARACTER_NOT_FOUND))
 				.given(signUpUseCase)
 				.signUp(any(SignUpCommand.class));
@@ -456,5 +518,34 @@ class AuthControllerTest {
 				.andExpect(jsonPath("$.status").value(404))
 				.andExpect(jsonPath("$.detail").value("존재하지 않는 캐릭터입니다."))
 				.andExpect(jsonPath("$.instance").value("/api/auth/signup"));
+	}
+
+	private SignupRequest signupRequest(String email, String password, String nickname, Long fixedCharacterId) {
+		SignupRequest request = new SignupRequest(email, password, nickname, fixedCharacterId, "signup-proof-token");
+		request.setAgreements(objectMapper.createObjectNode().put("terms", true).put("privacy", true));
+		return request;
+	}
+
+	private boolean matchesSubmittedFields(SignUpCommand command, SignupRequest request) {
+		return Objects.equals(command.email(), request.getEmail())
+				&& Objects.equals(command.password(), request.getPassword())
+				&& Objects.equals(command.nickname(), request.getNickname())
+				&& Objects.equals(command.fixedCharacterId(), request.getFixedCharacterId())
+				&& Objects.equals(command.emailVerificationToken(), request.getEmailVerificationToken());
+	}
+
+	private void assertSignupDelegated(SignupRequest request) {
+		ArgumentCaptor<SignUpCommand> command = ArgumentCaptor.forClass(SignUpCommand.class);
+		then(signUpUseCase).should().signUp(command.capture());
+		assertThat(matchesSubmittedFields(command.getValue(), request)).isTrue();
+		assertThat(command.getValue().termsAccepted()).isTrue();
+		assertThat(command.getValue().privacyAccepted()).isTrue();
+	}
+
+	private void assertConsentSelectionsParsed(String requestBody, boolean termsAccepted,
+			boolean privacyAccepted) throws Exception {
+		SignupRequest request = objectMapper.readValue(requestBody, SignupRequest.class);
+		assertThat(request.termsAccepted()).isEqualTo(termsAccepted);
+		assertThat(request.privacyAccepted()).isEqualTo(privacyAccepted);
 	}
 }

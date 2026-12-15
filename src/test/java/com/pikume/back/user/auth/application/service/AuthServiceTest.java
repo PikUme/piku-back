@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -29,12 +30,18 @@ import com.pikume.back.user.auth.application.exception.AuthErrorCode;
 import com.pikume.back.user.auth.application.exception.AuthException;
 import com.pikume.back.user.auth.application.exception.EmailVerificationException;
 import com.pikume.back.user.domain.User;
+import com.pikume.back.user.domain.UserAgreement;
+import com.pikume.back.user.domain.UserAgreementAcceptance;
+import com.pikume.back.user.domain.UserAgreementConsentRequiredException;
+import com.pikume.back.user.domain.UserAgreementType;
 import com.pikume.back.user.domain.exception.EmailAlreadyExistsException;
 import com.pikume.back.user.domain.exception.InvalidNicknameException;
 import com.pikume.back.user.domain.service.PasswordPolicy;
 
 import java.lang.reflect.Field;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -102,9 +109,29 @@ class AuthServiceTest {
 	class Signup {
 
 		@Test
+		@DisplayName("필수 동의가 없으면 이메일 인증이나 저장 포트를 호출하지 않는다")
+		void rejectsMissingAgreementBeforeCallingPorts() {
+			SignUpCommand command = new SignUpCommand(
+					"test@piku.store", "abc@123", "테스트", 1L, "signup-proof-token", false, true);
+
+			assertThatThrownBy(() -> authService.signUp(command))
+					.isInstanceOfSatisfying(UserAgreementConsentRequiredException.class,
+							exception -> assertThat(exception.missingTypes())
+								.containsExactly(UserAgreementType.TERMS));
+
+			then(emailVerificationStorePort).shouldHaveNoInteractions();
+			then(passwordProtectionPort).shouldHaveNoInteractions();
+			then(checkUserUniquenessPort).shouldHaveNoInteractions();
+			then(checkSignUpCharacterSelectionPort).shouldHaveNoInteractions();
+			then(signUpTransactionPort).shouldHaveNoInteractions();
+			then(recordUserAccountPort).shouldHaveNoInteractions();
+			then(nicknameReservationStorePort).shouldHaveNoInteractions();
+		}
+
+		@Test
 		@DisplayName("유효하지 않은 닉네임은 다른 Port를 호출하기 전에 거절한다")
 		void rejectsInvalidNicknameBeforeCallingPorts() {
-			SignUpCommand command = new SignUpCommand("test@piku.store", "abc@123", " \u2003\u3000 ", 1L, "signup-proof-token");
+			SignUpCommand command = signUpCommand("test@piku.store", "abc@123", " \u2003\u3000 ", 1L, "signup-proof-token");
 
 			assertThatThrownBy(() -> authService.signUp(command))
 					.isInstanceOf(InvalidNicknameException.class);
@@ -118,7 +145,7 @@ class AuthServiceTest {
 		@Test
 		@DisplayName("잘못된 이메일 형식을 계정 오류로 변환하고 Port를 호출하지 않는다")
 		void rejectsInvalidEmailBeforeCallingPorts() {
-			SignUpCommand command = new SignUpCommand("not-an-email", "abc@123", "테스트", 1L, "signup-proof-token");
+			SignUpCommand command = signUpCommand("not-an-email", "abc@123", "테스트", 1L, "signup-proof-token");
 
 			assertThatThrownBy(() -> authService.signUp(command))
 					.isInstanceOfSatisfying(AuthException.class,
@@ -132,7 +159,7 @@ class AuthServiceTest {
 		@Test
 		@DisplayName("잘못된 비밀번호 형식을 계정 오류로 변환하고 Port를 호출하지 않는다")
 		void rejectsInvalidPasswordBeforeCallingPorts() {
-			SignUpCommand command = new SignUpCommand("test@piku.store", "plainPassword", "테스트", 1L, "signup-proof-token");
+			SignUpCommand command = signUpCommand("test@piku.store", "plainPassword", "테스트", 1L, "signup-proof-token");
 
 			assertThatThrownBy(() -> authService.signUp(command))
 					.isInstanceOfSatisfying(AuthException.class,
@@ -147,27 +174,59 @@ class AuthServiceTest {
 		@Test
 		@DisplayName("유효한 요청으로 회원가입에 성공한다")
 		void signupSuccess() throws Exception {
-			SignUpCommand dto = new SignUpCommand("test@piku.store", "abc@123", " \u2003테스트\u3000 ", 1L, "signup-proof-token");
+			SignUpCommand dto = signUpCommand("test@piku.store", "abc@123", " \u2003테스트\u3000 ", 1L, "signup-proof-token");
 
 			given(emailVerificationStorePort.loadProof(EmailVerificationService.hash("test@piku.store"), EmailVerificationService.hash("signup-proof-token")))
 					.willReturn(Optional.of(new SignupEmailProof("proof-version", EmailVerificationService.hash("signup-proof-token"), LocalDateTime.now().plusMinutes(10))));
 			given(passwordProtectionPort.protect("abc@123")).willReturn("encodedPw");
 			given(checkSignUpCharacterSelectionPort.isSelectableFixedCharacter(1L)).willReturn(true);
-			given(signUpTransactionPort.register(any(User.class))).willAnswer(invocation -> invocation.getArgument(0));
+			given(signUpTransactionPort.register(any(User.class), any(UserAgreementAcceptance.class)))
+					.willAnswer(invocation -> invocation.getArgument(0));
 
 			authService.signUp(dto);
 
 			then(signUpTransactionPort).should().register(argThat(user ->
-					Long.valueOf(1L).equals(user.getCharacterId()) && "테스트".equals(user.getNickname())));
+					Long.valueOf(1L).equals(user.getCharacterId()) && "테스트".equals(user.getNickname())),
+					argThat(acceptance -> acceptance.forUser("user-id").size() == 2));
 			then(emailVerificationStorePort).should().removeProofIfVersionMatches(
 					EmailVerificationService.hash("test@piku.store"), "proof-version");
 			then(recordCompletedEmailVerificationPort).shouldHaveNoInteractions();
 		}
 
 		@Test
+		@DisplayName("가입에서 검증된 선택은 하나의 UTC 시각을 가진 현재 약관 쌍으로 전달한다")
+		void acceptedSignupPassesOneUtcAgreementPairToTransaction() throws Exception {
+			LocalDateTime startedAt = LocalDateTime.now(ZoneOffset.UTC);
+			SignUpCommand command = signUpCommand(
+					"test@piku.store", "abc@123", "테스트", 1L, "signup-proof-token");
+			given(emailVerificationStorePort.loadProof(
+					EmailVerificationService.hash("test@piku.store"),
+					EmailVerificationService.hash("signup-proof-token")))
+					.willReturn(Optional.of(new SignupEmailProof("proof-version",
+							EmailVerificationService.hash("signup-proof-token"), LocalDateTime.now().plusMinutes(10))));
+			given(passwordProtectionPort.protect("abc@123")).willReturn("encodedPw");
+			given(checkSignUpCharacterSelectionPort.isSelectableFixedCharacter(1L)).willReturn(true);
+			given(signUpTransactionPort.register(any(User.class), any(UserAgreementAcceptance.class)))
+					.willAnswer(invocation -> invocation.getArgument(0));
+
+			authService.signUp(command);
+
+			LocalDateTime finishedAt = LocalDateTime.now(ZoneOffset.UTC);
+			ArgumentCaptor<UserAgreementAcceptance> acceptance = ArgumentCaptor.forClass(UserAgreementAcceptance.class);
+			then(signUpTransactionPort).should().register(any(User.class), acceptance.capture());
+			List<UserAgreement> records = acceptance.getValue().forUser("user-id");
+			assertThat(acceptance.getValue().acceptedAt()).isBetween(startedAt, finishedAt);
+			assertThat(records).extracting(UserAgreement::agreementType)
+					.containsExactly(UserAgreementType.TERMS, UserAgreementType.PRIVACY);
+			assertThat(records).extracting(UserAgreement::agreementVersion).containsOnly("2025-07-24");
+			assertThat(records).extracting(UserAgreement::acceptedAt)
+					.containsExactly(acceptance.getValue().acceptedAt(), acceptance.getValue().acceptedAt());
+		}
+
+		@Test
 		@DisplayName("존재하지 않는 고정 캐릭터로 회원가입 시 예외가 발생하고 저장하지 않는다")
 		void signupFailFixedCharacterNotFound() throws Exception {
-			SignUpCommand dto = new SignUpCommand("test@piku.store", "abc@123", "테스트", 999L, "signup-proof-token");
+			SignUpCommand dto = signUpCommand("test@piku.store", "abc@123", "테스트", 999L, "signup-proof-token");
 
 			given(emailVerificationStorePort.loadProof(EmailVerificationService.hash("test@piku.store"), EmailVerificationService.hash("signup-proof-token")))
 					.willReturn(Optional.of(new SignupEmailProof("proof-version", EmailVerificationService.hash("signup-proof-token"), LocalDateTime.now().plusMinutes(10))));
@@ -184,7 +243,7 @@ class AuthServiceTest {
 		@Test
 		@DisplayName("이미 존재하는 이메일로 회원가입 시 예외가 발생한다")
 		void signupFailDuplicateEmail() {
-			SignUpCommand dto = new SignUpCommand("dup@piku.store", "abc@123", "테스트", 1L, "signup-proof-token");
+			SignUpCommand dto = signUpCommand("dup@piku.store", "abc@123", "테스트", 1L, "signup-proof-token");
 			given(emailVerificationStorePort.loadProof(EmailVerificationService.hash("dup@piku.store"),
 					EmailVerificationService.hash("signup-proof-token")))
 					.willReturn(Optional.of(new SignupEmailProof("proof-version",
@@ -201,13 +260,14 @@ class AuthServiceTest {
 		@Test
 		@DisplayName("회원가입 저장 경쟁의 이메일 충돌을 계정 오류로 변환한다")
 		void signupTranslatesEmailConflictFromPersistence() {
-			SignUpCommand command = new SignUpCommand("race@piku.store", "abc@123", "테스트", 1L, "signup-proof-token");
+			SignUpCommand command = signUpCommand("race@piku.store", "abc@123", "테스트", 1L, "signup-proof-token");
 			given(checkUserUniquenessPort.isEmailRegistered("race@piku.store")).willReturn(false);
 			given(emailVerificationStorePort.loadProof(EmailVerificationService.hash("race@piku.store"), EmailVerificationService.hash("signup-proof-token")))
 					.willReturn(Optional.of(new SignupEmailProof("proof-version", EmailVerificationService.hash("signup-proof-token"), LocalDateTime.now().plusMinutes(10))));
 			given(checkSignUpCharacterSelectionPort.isSelectableFixedCharacter(1L)).willReturn(true);
 			given(passwordProtectionPort.protect("abc@123")).willReturn("encodedPw");
-			given(signUpTransactionPort.register(any(User.class))).willThrow(new EmailAlreadyExistsException());
+			given(signUpTransactionPort.register(any(User.class), any(UserAgreementAcceptance.class)))
+					.willThrow(new EmailAlreadyExistsException());
 
 			assertThatThrownBy(() -> authService.signUp(command))
 					.isInstanceOfSatisfying(AuthException.class,
@@ -218,7 +278,7 @@ class AuthServiceTest {
 		@Test
 		@DisplayName("이메일 인증이 없으면 회원가입 시 예외가 발생한다")
 		void signupFailNoVerification() {
-			SignUpCommand dto = new SignUpCommand("test@piku.store", "abc@123", "테스트", 1L, "signup-proof-token");
+			SignUpCommand dto = signUpCommand("test@piku.store", "abc@123", "테스트", 1L, "signup-proof-token");
 			given(emailVerificationStorePort.loadProof(EmailVerificationService.hash("test@piku.store"), EmailVerificationService.hash("signup-proof-token")))
 					.willReturn(Optional.empty());
 
@@ -229,7 +289,7 @@ class AuthServiceTest {
 		@Test
 		@DisplayName("다른 이메일 인증 토큰으로는 회원가입을 시작하지 않는다")
 		void signupRejectsMismatchedPublicTokenBeforeDatabaseLookup() {
-			SignUpCommand dto = new SignUpCommand("test@piku.store", "abc@123", "테스트", 1L, "wrong-token");
+			SignUpCommand dto = signUpCommand("test@piku.store", "abc@123", "테스트", 1L, "wrong-token");
 			given(emailVerificationStorePort.loadProof(EmailVerificationService.hash("test@piku.store"),
 					EmailVerificationService.hash("wrong-token")))
 					.willReturn(Optional.empty());
@@ -397,5 +457,10 @@ class AuthServiceTest {
 			assertThatThrownBy(() -> authService.resetPassword(dto))
 					.isInstanceOf(AuthException.class);
 		}
+	}
+
+	private static SignUpCommand signUpCommand(String email, String password, String nickname,
+			Long fixedCharacterId, String emailVerificationToken) {
+		return new SignUpCommand(email, password, nickname, fixedCharacterId, emailVerificationToken, true, true);
 	}
 }
