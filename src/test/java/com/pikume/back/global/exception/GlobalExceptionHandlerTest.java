@@ -1,6 +1,7 @@
 package com.pikume.back.global.exception;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
+import com.pikume.back.global.error.ValidationProblemDetail;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -159,11 +160,10 @@ class GlobalExceptionHandlerTest {
 
 		assertThat(response.getStatusCode().value()).isEqualTo(400);
 		assertThat(response.getBody()).isNotNull();
-		Object fieldErrors = response.getBody().getProperties().get("fieldErrors");
-		assertThat(fieldErrors).isInstanceOf(Map.class);
-		Map<?, ?> fieldErrorMap = (Map<?, ?>) fieldErrors;
-		assertThat(fieldErrorMap).hasSize(1);
-		assertThat(fieldErrorMap.get("email")).isEqualTo("format, required");
+		assertThat(response.getBody()).isInstanceOf(ValidationProblemDetail.class);
+		Map<String, String> fieldErrors = ((ValidationProblemDetail) response.getBody()).getFieldErrors();
+		assertThat(fieldErrors).hasSize(1);
+		assertThat(fieldErrors.get("email")).isEqualTo("format, required");
 	}
 
 	@Test

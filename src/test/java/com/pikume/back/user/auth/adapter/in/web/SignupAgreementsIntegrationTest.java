@@ -5,6 +5,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.core.JsonParser;
 import com.pikume.back.PikuBackApplication;
 import com.pikume.back.user.auth.application.port.out.EmailVerificationStorePort;
 import com.pikume.back.user.auth.application.port.out.IssueVerificationEmailPort;
@@ -126,6 +127,16 @@ class SignupAgreementsIntegrationTest {
 		jdbcTemplate.update("INSERT INTO characters (image_url, type) VALUES ('signup-test-character.webp', 'FIXED')");
 		Long characterId = jdbcTemplate.queryForObject(
 				"SELECT id FROM characters WHERE image_url = 'signup-test-character.webp'", Long.class);
+		MvcResult malformed = mockMvc.perform(post("/api/auth/signup")
+					.contentType(MediaType.APPLICATION_JSON)
+					.content("{"))
+				.andExpect(status().isBadRequest())
+				.andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+				.andReturn();
+		JsonNode malformedProblem = objectMapper.readTree(malformed.getResponse().getContentAsString());
+		assertThat(malformedProblem.path("type").asText())
+				.isEqualTo("https://api.pikume.com/problems/common/malformed-request");
+		assertThat(malformedProblem.has("fieldErrors")).isFalse();
 
 		mockMvc.perform(post("/api/auth/send-verification/sign-up")
 					.contentType("application/json")
@@ -263,7 +274,10 @@ class SignupAgreementsIntegrationTest {
 				.andExpect(status().isBadRequest())
 				.andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
 				.andReturn();
-		JsonNode problem = objectMapper.readTree(rejected.getResponse().getContentAsString());
+		JsonNode problem = objectMapper.copy()
+				.enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+				.readTree(rejected.getResponse().getContentAsString());
+		assertThat(problem.size()).isEqualTo(6);
 		assertThat(problem.path("type").asText())
 				.isEqualTo("https://api.pikume.com/problems/validation/invalid-request");
 		assertThat(problem.path("title").asText()).isEqualTo("Bad Request");
@@ -271,6 +285,7 @@ class SignupAgreementsIntegrationTest {
 		assertThat(problem.path("status").asInt()).isEqualTo(400);
 		assertThat(problem.path("detail").asText()).isEqualTo("요청 값이 올바르지 않습니다.");
 		assertThat(problem.path("instance").asText()).isEqualTo("/api/auth/signup");
+		assertThat(problem.has("properties")).isFalse();
 		JsonNode fieldErrors = problem.path("fieldErrors");
 		assertThat(fieldErrors.isObject()).isTrue();
 		assertThat(fieldErrors.size()).isEqualTo(expectedFieldErrors.size());
@@ -320,6 +335,8 @@ class SignupAgreementsIntegrationTest {
 
 		JsonNode errorResponse = operation.path("responses").path(String.valueOf(rejected.getResponse().getStatus()));
 		JsonNode errorContent = errorResponse.path("content").path(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+		assertThat(errorContent.path("schema").path("$ref").asText())
+				.endsWith("/ValidationProblemDetail");
 		JsonNode errorSchema = resolveSchema(document, errorContent.path("schema"));
 		JsonNode errorProperties = errorSchema.path("properties");
 		assertThat(textValues(errorSchema.path("required")))
@@ -330,7 +347,10 @@ class SignupAgreementsIntegrationTest {
 		assertThat(errorProperties.path("status").path("type").asText()).isEqualTo("integer");
 		assertThat(errorProperties.path("detail").path("type").asText()).isEqualTo("string");
 		assertThat(errorProperties.path("instance").path("type").asText()).isEqualTo("string");
+		assertThat(errorProperties.path("type").path("format").asText()).isEqualTo("uri");
+		assertThat(errorProperties.path("instance").path("format").asText()).isEqualTo("uri-reference");
 		assertThat(errorProperties.path("fieldErrors").path("type").asText()).isEqualTo("object");
+		assertThat(errorProperties.has("properties")).isFalse();
 		assertThat(errorProperties.path("fieldErrors").path("additionalProperties").path("type").asText())
 				.isEqualTo("string");
 		assertThat(MediaType.parseMediaType(rejected.getResponse().getContentType())
