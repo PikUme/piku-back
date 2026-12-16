@@ -10,6 +10,8 @@ public enum SecurityProblemType implements ApiProblemType {
 	UNAUTHENTICATED("https://api.pikume.com/problems/security/unauthenticated", HttpStatus.UNAUTHORIZED, "Unauthorized"),
 	INVALID_CREDENTIALS("https://api.pikume.com/problems/security/invalid-credentials", HttpStatus.UNAUTHORIZED, "Unauthorized"),
 	INVALID_REFRESH_TOKEN("https://api.pikume.com/problems/security/invalid-refresh-token", HttpStatus.UNAUTHORIZED, "Unauthorized"),
+	GOOGLE_UNAVAILABLE("https://api.pikume.com/problems/google/unavailable", HttpStatus.SERVICE_UNAVAILABLE, "Service Unavailable"),
+	ONBOARDING_REQUIRED("https://api.pikume.com/problems/user/onboarding-required", HttpStatus.CONFLICT, "Conflict"),
 	ADMIN_UNAUTHENTICATED(
 			"https://api.pikume.com/problems/admin/unauthenticated",
 			HttpStatus.UNAUTHORIZED,

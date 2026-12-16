@@ -1,6 +1,7 @@
 package com.pikume.back.social.adapter.in.web;
 
 import com.pikume.back.security.principal.UserPrincipal;
+import com.pikume.back.testsupport.UserPrincipalFixture;
 import com.pikume.back.global.error.ProblemDetailFactory;
 import com.pikume.back.global.exception.GlobalExceptionHandler;
 import com.pikume.back.social.adapter.in.web.problem.SocialProblemType;
@@ -49,7 +50,7 @@ class LikeControllerTest {
 
 	@BeforeEach
 	void setUp() {
-		userDetails = new UserPrincipal("user-1", "user");
+		userDetails = UserPrincipalFixture.create("user-1", "user");
 		mockMvc = MockMvcBuilders.standaloneSetup(likeController)
 				.setCustomArgumentResolvers(new AuthenticationPrincipalResolver(userDetails))
 				.setControllerAdvice(

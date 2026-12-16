@@ -9,7 +9,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pikume.back.global.pagination.PageQuery;
 import com.pikume.back.global.pagination.PageResult;
 import com.pikume.back.global.pagination.SortQuery;
-import com.pikume.back.security.principal.UserPrincipal;
+import com.pikume.back.testsupport.UserPrincipalFixture;
 import com.pikume.back.social.application.dto.CommentListItemResult;
 import com.pikume.back.social.application.dto.FriendSummaryResult;
 import com.pikume.back.social.application.service.CommentQueryService;
@@ -105,7 +105,7 @@ class OffsetPageMvcIntegrationTest {
 
 		JsonNode json = performWithFreshPageModule(get("/api/comments")
 				.param("diaryId", "41")
-				.with(user(new UserPrincipal("viewer-id", "viewer"))));
+				.with(user(UserPrincipalFixture.create("viewer-id", "viewer"))));
 
 		assertPage(json, 0, 10, 12, 2, 1, true, false, false, true);
 		assertThat(fieldNames(json.path("content").path(0))).containsExactlyInAnyOrder(
@@ -138,7 +138,7 @@ class OffsetPageMvcIntegrationTest {
 				.param("page", "1")
 				.param("size", "101")
 				.param("sort", "createdAt,desc")
-				.with(user(new UserPrincipal("viewer-id", "viewer"))));
+				.with(user(UserPrincipalFixture.create("viewer-id", "viewer"))));
 
 		assertPage(json, 1, 100, 250, 3, 2, false, false, false, true);
 		assertThat(json.at("/content/0/id").asLong()).isEqualTo(202L);
@@ -158,7 +158,7 @@ class OffsetPageMvcIntegrationTest {
 								createdAt, createdAt, 0, true, false, false)), 0, 10, 1));
 
 		JsonNode json = performWithFreshPageModule(get("/api/comments/101/replies")
-				.with(user(new UserPrincipal("viewer-id", "viewer"))));
+				.with(user(UserPrincipalFixture.create("viewer-id", "viewer"))));
 
 		assertPage(json, 0, 10, 1, 1, 1, true, true, false, true);
 		assertThat(json.at("/content/0/id").asLong()).isEqualTo(203L);
@@ -176,7 +176,7 @@ class OffsetPageMvcIntegrationTest {
 						new FriendSummaryResult("friend-a", "에이", null)), 0, 10, 2));
 
 		JsonNode json = performWithFreshPageModule(get("/api/relation")
-				.with(user(new UserPrincipal("user-1", "user"))));
+				.with(user(UserPrincipalFixture.create("user-1", "user"))));
 
 		assertPage(json, 0, 10, 2, 1, 2, true, true, false, true);
 		assertThat(json.at("/content/0/userId").asText()).isEqualTo("friend-b");
@@ -197,7 +197,7 @@ class OffsetPageMvcIntegrationTest {
 						new FriendSummaryResult("sender-1", "보낸이 하나", "/sender-1.png")), 0, 10, 2));
 
 		JsonNode json = performWithFreshPageModule(get("/api/relation/requests")
-				.with(user(new UserPrincipal("user-1", "user"))));
+				.with(user(UserPrincipalFixture.create("user-1", "user"))));
 
 		assertPage(json, 0, 10, 2, 1, 2, true, true, true, false);
 		assertThat(json.at("/content/0/userId").asText()).isEqualTo("sender-2");

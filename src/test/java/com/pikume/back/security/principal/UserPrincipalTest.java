@@ -1,5 +1,6 @@
 package com.pikume.back.security.principal;
 
+import com.pikume.back.testsupport.UserPrincipalFixture;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -11,7 +12,7 @@ class UserPrincipalTest {
 	@Test
 	@DisplayName("Spring Security username은 인증 주체인 사용자 ID를 반환한다")
 	void usernameReturnsUserId() {
-		UserPrincipal principal = new UserPrincipal(
+		UserPrincipal principal = UserPrincipalFixture.create(
 				"user-id",
 				"pikume");
 

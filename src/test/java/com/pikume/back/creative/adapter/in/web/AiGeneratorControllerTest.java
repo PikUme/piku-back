@@ -9,6 +9,7 @@ import com.pikume.back.creative.application.exception.AiGenerationQuotaExceededE
 import com.pikume.back.creative.application.port.in.GenerateImageUseCase;
 import com.pikume.back.creative.application.port.in.QueryAiGenerationQuotaUseCase;
 import com.pikume.back.security.principal.UserPrincipal;
+import com.pikume.back.testsupport.UserPrincipalFixture;
 import com.pikume.back.global.error.ProblemDetailFactory;
 import com.pikume.back.global.exception.GlobalExceptionHandler;
 import org.junit.jupiter.api.BeforeEach;
@@ -76,7 +77,7 @@ class AiGeneratorControllerTest {
 
 		ResponseEntity<AiDiaryResponse> response = aiGeneratorController.generateDiaryImage(
 				new GenerateDiaryImageRequest("test diary", 7L),
-				new UserPrincipal("user1", "pikume"));
+				UserPrincipalFixture.create("user1", "pikume"));
 
 		assertThat(response.getStatusCode().value()).isEqualTo(200);
 		assertThat(response.getBody()).isInstanceOf(AiDiaryResponse.class);
@@ -92,7 +93,7 @@ class AiGeneratorControllerTest {
 
 		aiGeneratorController.generateDiaryImage(
 				new GenerateDiaryImageRequest("test diary", null),
-				new UserPrincipal("user1", "pikume"));
+				UserPrincipalFixture.create("user1", "pikume"));
 
 		then(generateImageUseCase).should().generateDiaryImage(
 				new GenerateDiaryImageCommand("test diary", "user1", null));
@@ -106,7 +107,7 @@ class AiGeneratorControllerTest {
 
 		assertThatThrownBy(() -> aiGeneratorController.generateDiaryImage(
 						new GenerateDiaryImageRequest("test diary", null),
-						new UserPrincipal("user1", "pikume")))
+						UserPrincipalFixture.create("user1", "pikume")))
 				.isInstanceOf(AiGenerationQuotaExceededException.class);
 	}
 
@@ -118,7 +119,7 @@ class AiGeneratorControllerTest {
 
 		assertThatThrownBy(() -> aiGeneratorController.generateDiaryImage(
 						new GenerateDiaryImageRequest("test diary", null),
-						new UserPrincipal("user1", "pikume")))
+						UserPrincipalFixture.create("user1", "pikume")))
 				.isInstanceOf(RuntimeException.class)
 				.hasMessage("internal provider error");
 	}
@@ -129,7 +130,7 @@ class AiGeneratorControllerTest {
 		given(queryAiGenerationQuotaUseCase.getRemainingGenerationCount("user1")).willReturn(2);
 
 		ResponseEntity<AiGenerationQuotaResponse> response = aiGeneratorController.getRemainingRequests(
-				new UserPrincipal("user1", "pikume"));
+				UserPrincipalFixture.create("user1", "pikume"));
 
 		assertThat(response.getStatusCode().value()).isEqualTo(200);
 		assertThat(response.getBody()).isEqualTo(new AiGenerationQuotaResponse(2));
@@ -167,7 +168,7 @@ class AiGeneratorControllerTest {
 				NativeWebRequest webRequest,
 				WebDataBinderFactory binderFactory
 		) {
-			return new UserPrincipal("user1", "pikume");
+			return UserPrincipalFixture.create("user1", "pikume");
 		}
 	}
 }

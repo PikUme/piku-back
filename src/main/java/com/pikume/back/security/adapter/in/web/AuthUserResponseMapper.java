@@ -21,7 +21,8 @@ public class AuthUserResponseMapper {
 		return new UserInfo(
 				userInfo.id(),
 				userInfo.nickname(),
-				resolveAvatarUrl(userInfo.avatarReference()));
+				resolveAvatarUrl(userInfo.avatarReference()),
+				userInfo.onboardingRequired());
 	}
 
 	public UserInfo toDisplayUserInfo(UserPrincipal userDetails) {
@@ -31,7 +32,8 @@ public class AuthUserResponseMapper {
 		return new UserInfo(
 				userDetails.getId(),
 				userDetails.getNickname(),
-				resolveAvatarUrl(userDetails.getAvatarReference()));
+				resolveAvatarUrl(userDetails.getAvatarReference()),
+				userDetails.isOnboardingRequired());
 	}
 
 	private String resolveAvatarUrl(UserAvatarReference reference) {

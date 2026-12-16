@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.MediaType;
 import org.springframework.http.HttpHeaders;
@@ -15,7 +16,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.pikume.back.security.principal.UserPrincipal;
+import com.pikume.back.testsupport.UserPrincipalFixture;
 import com.pikume.back.global.dto.MessageResponse;
 import com.pikume.back.global.error.CommonProblemType;
 import com.pikume.back.global.error.ProblemDetailFactory;
@@ -131,11 +132,13 @@ class LoginControllerTest {
 						"user-1",
 						"pikume",
 						new UserAvatarReference(
-								"public/characters/fixed/base_image_1.webp", false, true)));
+								"public/characters/fixed/base_image_1.webp", false, true),
+						true));
 		UserInfo displayUserInfo = new UserInfo(
 				"user-1",
 				"pikume",
-				"https://assets.example.com/piku/public/characters/fixed/base_image_1.webp");
+				"https://assets.example.com/piku/public/characters/fixed/base_image_1.webp",
+				true);
 		given(loginUseCase.login(any(LoginCommand.class))).willReturn(loginResult);
 		given(authUserResponseMapper.toDisplayUserInfo(loginResult.userInfo())).willReturn(displayUserInfo);
 
@@ -152,9 +155,31 @@ class LoginControllerTest {
 				.andExpect(header().string(HttpHeaders.SET_COOKIE, containsString("SameSite=Lax")))
 				.andExpect(jsonPath("$.message").value("로그인 성공"))
 				.andExpect(jsonPath("$.user.id").value("user-1"))
+				.andExpect(jsonPath("$.user.onboardingRequired").value(true))
 				.andExpect(jsonPath("$.user.email").doesNotExist())
 				.andExpect(jsonPath("$.user.avatarUrl")
 						.value("https://assets.example.com/piku/public/characters/fixed/base_image_1.webp"));
+	}
+
+	@Test
+	@DisplayName("Device-Id header가 없는 Web 로그인은 기존 요청 계약대로 null 기기를 전달한다")
+	void loginPreservesAbsentDeviceIdHeader() throws Exception {
+		LoginRequest request = new LoginRequest("user@example.com", "password");
+		LoginResult loginResult = new LoginResult(
+				"access-token", "refresh-token",
+				new LoginResult.UserInfo("user-1", "pikume", new UserAvatarReference("avatar", false, false), false));
+		given(loginUseCase.login(any(LoginCommand.class))).willReturn(loginResult);
+		given(authUserResponseMapper.toDisplayUserInfo(loginResult.userInfo()))
+				.willReturn(new UserInfo("user-1", "pikume", "https://assets.example.com/avatar", false));
+
+		mockMvc.perform(post("/api/auth/login")
+					.contentType(MediaType.APPLICATION_JSON)
+					.content(objectMapper.writeValueAsString(request)))
+				.andExpect(status().isOk());
+
+		ArgumentCaptor<LoginCommand> command = ArgumentCaptor.forClass(LoginCommand.class);
+		then(loginUseCase).should().login(command.capture());
+		assertThat(command.getValue().deviceId()).isNull();
 	}
 
 	@Test
@@ -205,7 +230,7 @@ class LoginControllerTest {
 		request.addHeader(AuthWebConstants.DEVICE_ID_HEADER, "ios");
 
 		ResponseEntity<?> response = loginController.logout(
-				new UserPrincipal("user1", "pikume"),
+				UserPrincipalFixture.create("user1", "pikume"),
 				request);
 
 		assertThat(response.getStatusCode().value()).isEqualTo(200);

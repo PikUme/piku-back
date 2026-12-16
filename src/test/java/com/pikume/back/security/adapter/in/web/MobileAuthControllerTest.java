@@ -75,11 +75,13 @@ class MobileAuthControllerTest {
 						"user-1",
 						"pikume",
 						new UserAvatarReference(
-								"public/characters/fixed/base_image_1.webp", false, true)));
+								"public/characters/fixed/base_image_1.webp", false, true),
+						true));
 		UserInfo displayUserInfo = new UserInfo(
 				"user-1",
 				"pikume",
-				"https://assets.example.com/piku/public/characters/fixed/base_image_1.webp");
+				"https://assets.example.com/piku/public/characters/fixed/base_image_1.webp",
+				true);
 		given(loginUseCase.login(any(LoginCommand.class))).willReturn(result);
 		given(authUserResponseMapper.toDisplayUserInfo(result.userInfo())).willReturn(displayUserInfo);
 
@@ -92,6 +94,7 @@ class MobileAuthControllerTest {
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.message").value("로그인 성공"))
 				.andExpect(jsonPath("$.user.id").value("user-1"))
+				.andExpect(jsonPath("$.user.onboardingRequired").value(true))
 				.andExpect(jsonPath("$.user.email").doesNotExist())
 				.andExpect(jsonPath("$.user.avatarUrl")
 						.value("https://assets.example.com/piku/public/characters/fixed/base_image_1.webp"))

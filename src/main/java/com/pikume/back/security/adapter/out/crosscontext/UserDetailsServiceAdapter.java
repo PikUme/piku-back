@@ -22,9 +22,6 @@ public class UserDetailsServiceAdapter implements UserDetailsService {
 		UserIdentityView user = queryUserIdentityUseCase.queryUserIdentityById(userId)
 				.orElseThrow(() -> new UsernameNotFoundException("사용자 없음"));
 
-		return UserPrincipal.withAvatarReference(
-				user.id(),
-				user.nickname(),
-				user.avatarReference());
+		return UserPrincipal.from(user);
 	}
 }

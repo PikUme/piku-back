@@ -1,6 +1,6 @@
 package com.pikume.back.notification.adapter.in.web;
 
-import com.pikume.back.security.principal.UserPrincipal;
+import com.pikume.back.testsupport.UserPrincipalFixture;
 import com.pikume.back.notification.application.port.in.SubscribeNotificationStreamUseCase;
 import com.pikume.back.notification.application.stream.NotificationStreamConnection;
 import org.junit.jupiter.api.DisplayName;
@@ -23,7 +23,7 @@ class NotificationStreamControllerTest {
 	@Test
 	@DisplayName("GET /api/sse/subscribe는 연결을 생성하고 구독 Use Case에 전달한다")
 	void subscribesNotificationStream() {
-		SseEmitter result = controller.subscribe(new UserPrincipal("user-id", "pikume"));
+		SseEmitter result = controller.subscribe(UserPrincipalFixture.create("user-id", "pikume"));
 
 		assertThat(result).isNotNull();
 		then(subscribeNotificationStreamUseCase).should()

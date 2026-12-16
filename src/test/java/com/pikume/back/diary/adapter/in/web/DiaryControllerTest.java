@@ -14,6 +14,7 @@ import com.pikume.back.diary.application.exception.InvalidDiaryGalleryCursorExce
 import com.pikume.back.diary.application.port.in.*;
 import com.pikume.back.diary.domain.vo.DiaryVisibility;
 import com.pikume.back.security.principal.UserPrincipal;
+import com.pikume.back.testsupport.UserPrincipalFixture;
 import com.pikume.back.global.error.ProblemDetailFactory;
 import com.pikume.back.global.exception.GlobalExceptionHandler;
 import org.junit.jupiter.api.BeforeEach;
@@ -270,7 +271,7 @@ class DiaryControllerTest {
 		assertThatThrownBy(() -> diaryController.createDiary(
 				diary,
 				List.of(unreadablePhoto),
-				new UserPrincipal("user1", "pikume")))
+				UserPrincipalFixture.create("user1", "pikume")))
 				.isInstanceOf(IOException.class);
 
 		then(createDiaryUseCase).shouldHaveNoInteractions();
@@ -544,7 +545,7 @@ class DiaryControllerTest {
 		@Override
 		public Object resolveArgument(MethodParameter parameter, ModelAndViewContainer mavContainer,
 				NativeWebRequest webRequest, WebDataBinderFactory binderFactory) {
-			return new UserPrincipal("user1", "pikume");
+			return UserPrincipalFixture.create("user1", "pikume");
 		}
 	}
 

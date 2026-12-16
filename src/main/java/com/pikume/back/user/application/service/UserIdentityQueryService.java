@@ -41,6 +41,7 @@ public class UserIdentityQueryService implements QueryUserIdentityUseCase {
 				user.getId(),
 				user.getPassword(),
 				user.getNickname(),
-				avatarReference);
+				avatarReference,
+				user.isOnboardingRequired());
 	}
 }

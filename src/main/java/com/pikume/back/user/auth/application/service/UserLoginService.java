@@ -14,6 +14,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+
 @Service
 @RequiredArgsConstructor
 @Slf4j
@@ -29,7 +30,8 @@ public class UserLoginService implements LoginUseCase {
 		validateEmail(command.email());
 		var user = queryUserIdentityUseCase.queryUserIdentityByEmail(command.email())
 				.orElseThrow(InvalidCredentialsException::new);
-		if (!passwordProtectionPort.matches(command.password(), user.passwordHash())) {
+		if (user.passwordHash() == null
+				|| !passwordProtectionPort.matches(command.password(), user.passwordHash())) {
 			throw new InvalidCredentialsException();
 		}
 		String accessToken = authenticationTokenPort.generateAccessToken(user.id());
@@ -38,7 +40,8 @@ public class UserLoginService implements LoginUseCase {
 				user.id() + "-" + command.deviceId(), refreshToken, user.id()));
 		log.info("event=login_completed outcome=success userId={}", user.id());
 		return new LoginResult(accessToken, refreshToken,
-				new LoginResult.UserInfo(user.id(), user.nickname(), user.avatarReference()));
+				new LoginResult.UserInfo(
+						user.id(), user.nickname(), user.avatarReference(), user.onboardingRequired()));
 	}
 
 	private void validateEmail(String email) {

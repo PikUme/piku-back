@@ -26,6 +26,13 @@
         </encoder>
     </appender>
 
+    <!-- These Spring loggers can include request queries or controller arguments. -->
+    <logger name="org.springframework.web.servlet.DispatcherServlet" level="INFO" />
+    <logger name="org.springframework.web.method.HandlerMethod" level="INFO" />
+    <logger name="org.springframework.web.servlet.mvc.method.annotation.ExceptionHandlerExceptionResolver" level="INFO" />
+    <logger name="org.springframework.security.web.FilterChainProxy" level="INFO" />
+    <logger name="org.springframework.security.web.access.intercept.RequestMatcherDelegatingAuthorizationManager" level="INFO" />
+
     <!-- 🔹 dev 환경 전용 로그 설정 -->
     <springProfile name="dev,test">
         <logger name="jdbc.sqlonly" level="DEBUG" />

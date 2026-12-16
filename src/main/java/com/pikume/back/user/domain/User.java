@@ -9,6 +9,7 @@ import com.pikume.back.user.domain.exception.InvalidNicknameException;
 import com.pikume.back.user.domain.vo.Email;
 import com.pikume.back.user.domain.vo.Nickname;
 import java.time.LocalDateTime;
+import java.util.Objects;
 
 @Entity
 @Table(name = "users", uniqueConstraints = {
@@ -39,6 +40,9 @@ public class User extends BaseEntity {
 
 	@Column(name = "deleted_at")
 	private LocalDateTime deletedAt;
+
+	@Column(name = "onboarding_required", nullable = false, columnDefinition = "boolean default false")
+	private boolean onboardingRequired;
 
 	public User(String email, String password, String nickname, Long characterId) {
 		this(email, password, new Nickname(nickname), characterId);
@@ -113,5 +117,20 @@ public class User extends BaseEntity {
 
 	public boolean isWithdrawn() {
 		return deletedAt != null;
+	}
+
+	public boolean isOnboardingRequired() {
+		return onboardingRequired;
+	}
+
+	public void markOnboardingRequired() {
+		this.onboardingRequired = true;
+	}
+
+	public boolean completeOnboarding(UserAgreementAcceptance agreementAcceptance) {
+		Objects.requireNonNull(agreementAcceptance, "agreementAcceptance must not be null");
+		if (!onboardingRequired) return false;
+		this.onboardingRequired = false;
+		return true;
 	}
 }
