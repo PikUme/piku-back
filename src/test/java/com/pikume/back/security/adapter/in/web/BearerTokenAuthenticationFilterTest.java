@@ -223,6 +223,8 @@ class BearerTokenAuthenticationFilterTest {
 					.isEqualTo("https://api.pikume.com/problems/google/unavailable");
 			assertThat(problem.path("title").asText()).isEqualTo("Service Unavailable");
 			assertThat(problem.path("status").asInt()).isEqualTo(503);
+			assertThat(problem.path("detail").asText())
+					.isEqualTo("Google 인증을 일시적으로 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.");
 			assertThat(problem.path("code").asText()).isEqualTo("GOOGLE_UNAVAILABLE");
 			assertThat(problem.path("instance").asText()).isEqualTo(endpoint.path());
 			then(authenticationEntryPoint).should(never()).commence(any(), any(), any());

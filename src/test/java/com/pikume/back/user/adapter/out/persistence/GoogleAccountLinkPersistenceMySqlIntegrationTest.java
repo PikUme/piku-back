@@ -7,6 +7,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.boot.test.autoconfigure.orm.jpa.TestEntityManager;
 import org.springframework.context.annotation.Import;
@@ -21,7 +22,13 @@ import java.time.LocalDateTime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@DataJpaTest(properties = {"spring.flyway.enabled=false", "spring.jpa.hibernate.ddl-auto=create-drop"})
+@DataJpaTest(properties = {
+		"spring.flyway.enabled=true",
+		"spring.jpa.hibernate.ddl-auto=none",
+		"spring.jpa.properties.hibernate.cache.use_second_level_cache=false",
+		"spring.jpa.properties.hibernate.cache.use_query_cache=false"
+})
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Testcontainers
 @Tag("mysql-migration")
 @Import(GoogleAccountLinkPersistenceAdapter.class)
@@ -52,6 +59,33 @@ class GoogleAccountLinkPersistenceMySqlIntegrationTest {
 
 	@Autowired
 	private JdbcTemplate jdbcTemplate;
+
+	@Test
+	@DisplayName("V16 MySQL 스키마에서 Google sub의 대소문자를 구분해 회원을 조회한다")
+	void loadsDistinctGoogleSubjectsByExactCase() {
+		assertThat(jdbcTemplate.queryForObject(
+				"SELECT COUNT(*) FROM flyway_schema_history WHERE version = '16' AND success = 1",
+				Integer.class)).isEqualTo(1);
+		User first = entityManager.persistAndFlush(
+				new User("first-link@example.com", null, "first-link", 1L));
+		User second = entityManager.persistAndFlush(
+				new User("second-link@example.com", null, "second-link", 1L));
+		googleAccountLinks.insert(new GoogleAccountLink(first.getId(), "GoogleSubA", "first@example.com"));
+		googleAccountLinks.insert(new GoogleAccountLink(second.getId(), "googlesuba", "second@example.com"));
+		entityManager.flush();
+		entityManager.clear();
+
+		GoogleAccountLink firstLink = googleAccountLinks.loadByGoogleSubject("GoogleSubA").orElseThrow();
+		assertThat(firstLink.getUserId()).isEqualTo(first.getId());
+		assertThat(firstLink.getGoogleSubject()).isEqualTo("GoogleSubA");
+		entityManager.clear();
+		GoogleAccountLink secondLink = googleAccountLinks.loadByGoogleSubject("googlesuba").orElseThrow();
+		assertThat(secondLink.getUserId()).isEqualTo(second.getId());
+		assertThat(secondLink.getGoogleSubject()).isEqualTo("googlesuba");
+		assertThat(secondLink.getUserId()).isNotEqualTo(firstLink.getUserId());
+		entityManager.clear();
+		assertThat(googleAccountLinks.loadByGoogleSubject("GOOGLESUBA")).isEmpty();
+	}
 
 	@Test
 	@DisplayName("생성·수정 시각을 실제 MySQL에 저장한다")
