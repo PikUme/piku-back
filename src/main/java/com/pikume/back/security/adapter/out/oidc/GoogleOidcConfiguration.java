@@ -16,7 +16,7 @@ import java.net.http.HttpClient;
 public class GoogleOidcConfiguration {
 
 	@Bean
-	public GoogleOidcAuthenticationAdapter googleOidcAuthenticationAdapter(
+	public GoogleOidcAuthenticationPort googleOidcAuthenticationAdapter(
 			GoogleOidcProperties properties,
 			RestClient googleOidcRestClient,
 			ObjectMapper objectMapper) {

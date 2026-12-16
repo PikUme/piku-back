@@ -38,10 +38,15 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CompletionException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.function.Supplier;
 
-public final class GoogleOidcAuthenticationAdapter implements GoogleOidcAuthenticationPort {
+final class GoogleOidcAuthenticationAdapter implements GoogleOidcAuthenticationPort {
 
 	private static final URI DISCOVERY_URI =
 			URI.create("https://accounts.google.com/.well-known/openid-configuration");
@@ -64,10 +69,13 @@ public final class GoogleOidcAuthenticationAdapter implements GoogleOidcAuthenti
 	private final GoogleOidcProperties properties;
 	private final RestClient restClient;
 	private final ObjectMapper objectMapper;
+	private final ConcurrentMap<URI, CompletableFuture<CachedValue<ProviderMetadata>>> discoveryRefreshes =
+			new ConcurrentHashMap<>();
+	private final ConcurrentMap<URI, CompletableFuture<CachedJwks>> jwksRefreshes = new ConcurrentHashMap<>();
 	private volatile CachedValue<ProviderMetadata> cachedProviderMetadata;
 	private volatile CachedJwks cachedJwks;
 
-	public GoogleOidcAuthenticationAdapter(
+	GoogleOidcAuthenticationAdapter(
 			GoogleOidcProperties properties,
 			RestClient restClient,
 			ObjectMapper objectMapper) {
@@ -75,7 +83,6 @@ public final class GoogleOidcAuthenticationAdapter implements GoogleOidcAuthenti
 		this.restClient = restClient;
 		this.objectMapper = objectMapper;
 	}
-
 
 	@Override
 	public String createAuthorizationUrl(String oidcState, String nonce, String oidcPkceChallenge) {
@@ -134,7 +141,12 @@ public final class GoogleOidcAuthenticationAdapter implements GoogleOidcAuthenti
 	}
 
 	private String exchangeCode(String providerCode, String oidcPkceVerifier, ProviderMetadata metadata) {
-		MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
+		MultiValueMap<String, String> form = new LinkedMultiValueMap<>() {
+			@Override
+			public String toString() {
+				return "[redacted OIDC token exchange form]";
+			}
+		};
 		form.add("grant_type", "authorization_code");
 		form.add("code", providerCode);
 		form.add("client_id", properties.getClientId());
@@ -237,15 +249,28 @@ public final class GoogleOidcAuthenticationAdapter implements GoogleOidcAuthenti
 		return key;
 	}
 
-	private synchronized CachedJwks refreshJwks(URI jwksUri, String keyId, CachedJwks observedKeySet) {
-		CachedJwks current = cachedJwks;
-		if (current != null
-				&& current.source().equals(jwksUri)
-				&& !current.isExpired()
-				&& (current != observedKeySet || current.keys().containsKey(keyId))) {
-			return current;
-		}
+	private CachedJwks refreshJwks(URI jwksUri, String keyId, CachedJwks observedKeySet) {
+		return refreshOnce(jwksUri, jwksRefreshes, () -> {
+			CachedJwks current = cachedJwks;
+			if (isUsableJwks(current, jwksUri, keyId, observedKeySet)) {
+				return current;
+			}
+			return loadJwks(jwksUri);
+		});
+	}
 
+	private static boolean isUsableJwks(
+			CachedJwks keySet,
+			URI jwksUri,
+			String keyId,
+			CachedJwks observedKeySet) {
+		return keySet != null
+				&& keySet.source().equals(jwksUri)
+				&& !keySet.isExpired()
+				&& (keySet != observedKeySet || keySet.keys().containsKey(keyId));
+	}
+
+	private CachedJwks loadJwks(URI jwksUri) {
 		JsonResponse response = getProviderJson(jwksUri);
 		JsonNode document = parseProviderJson(response.body());
 		JsonNode keysNode = document.path("keys");
@@ -307,25 +332,67 @@ public final class GoogleOidcAuthenticationAdapter implements GoogleOidcAuthenti
 		if (cached != null && !cached.isExpired()) {
 			return cached.value();
 		}
-		synchronized (this) {
-			cached = cachedProviderMetadata;
-			if (cached != null && !cached.isExpired()) {
-				return cached.value();
+		return refreshOnce(DISCOVERY_URI, discoveryRefreshes, () -> {
+			CachedValue<ProviderMetadata> current = cachedProviderMetadata;
+			if (current != null && !current.isExpired()) {
+				return current;
 			}
-			JsonResponse response = getProviderJson(DISCOVERY_URI);
-			JsonNode document = parseProviderJson(response.body());
-			String issuer = textValue(document, "issuer");
-			if (!EXPECTED_ISSUER.equals(issuer)) {
-				throw new GoogleOidcProviderUnavailableException();
+			return loadProviderMetadata();
+		}).value();
+	}
+
+	private CachedValue<ProviderMetadata> loadProviderMetadata() {
+		JsonResponse response = getProviderJson(DISCOVERY_URI);
+		JsonNode document = parseProviderJson(response.body());
+		String issuer = textValue(document, "issuer");
+		if (!EXPECTED_ISSUER.equals(issuer)) {
+			throw new GoogleOidcProviderUnavailableException();
+		}
+		ProviderMetadata metadata = new ProviderMetadata(
+				trustedGoogleEndpoint(document, "authorization_endpoint"),
+				trustedGoogleEndpoint(document, "token_endpoint"),
+				trustedGoogleEndpoint(document, "jwks_uri"));
+		CachedValue<ProviderMetadata> refreshed = new CachedValue<>(
+				metadata,
+				expirationTime(response.headers(), DEFAULT_DISCOVERY_CACHE_TTL));
+		cachedProviderMetadata = refreshed;
+		return refreshed;
+	}
+
+	private static <T> T awaitRefresh(CompletableFuture<T> refresh) {
+		try {
+			return refresh.join();
+		} catch (CompletionException exception) {
+			Throwable cause = exception.getCause();
+			if (cause instanceof RuntimeException runtimeException) {
+				throw runtimeException;
 			}
-			ProviderMetadata metadata = new ProviderMetadata(
-					trustedGoogleEndpoint(document, "authorization_endpoint"),
-					trustedGoogleEndpoint(document, "token_endpoint"),
-					trustedGoogleEndpoint(document, "jwks_uri"));
-			cachedProviderMetadata = new CachedValue<>(
-					metadata,
-					expirationTime(response.headers(), DEFAULT_DISCOVERY_CACHE_TTL));
-			return metadata;
+			if (cause instanceof Error error) {
+				throw error;
+			}
+			throw exception;
+		}
+	}
+
+	private static <K, V> V refreshOnce(
+			K key,
+			ConcurrentMap<K, CompletableFuture<V>> inFlightRefreshes,
+			Supplier<V> refreshOperation) {
+		CompletableFuture<V> refresh = new CompletableFuture<>();
+		CompletableFuture<V> existingRefresh = inFlightRefreshes.putIfAbsent(key, refresh);
+		if (existingRefresh != null) {
+			return awaitRefresh(existingRefresh);
+		}
+
+		try {
+			V value = refreshOperation.get();
+			refresh.complete(value);
+			return value;
+		} catch (RuntimeException | Error exception) {
+			refresh.completeExceptionally(exception);
+			throw exception;
+		} finally {
+			inFlightRefreshes.remove(key, refresh);
 		}
 	}
 
@@ -431,17 +498,14 @@ public final class GoogleOidcAuthenticationAdapter implements GoogleOidcAuthenti
 
 	private static boolean hasExpectedAudience(Claims claims, String clientId) {
 		Object audience = claims.get("aud");
-		String authorizedParty = claims.containsKey("azp") ? claims.get("azp", String.class) : null;
+		if (claims.containsKey("azp") && !(claims.get("azp") instanceof String)) {
+			return false;
+		}
 		if (audience instanceof String value) {
 			return clientId.equals(value);
 		}
 		if (audience instanceof Collection<?> values) {
-			boolean containsClient = values.stream().allMatch(String.class::isInstance)
-					&& values.stream().anyMatch(clientId::equals);
-			if (!containsClient) {
-				return false;
-			}
-			return values.size() <= 1 || clientId.equals(authorizedParty);
+			return values.size() == 1 && clientId.equals(values.iterator().next());
 		}
 		return false;
 	}

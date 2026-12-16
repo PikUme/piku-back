@@ -4,6 +4,7 @@ import com.pikume.back.global.error.ProblemDetailFactory;
 import com.pikume.back.global.exception.GlobalExceptionHandler;
 import com.pikume.back.global.port.out.ResolveObjectUrlPort;
 import com.pikume.back.security.principal.UserPrincipal;
+import com.pikume.back.testsupport.UserPrincipalFixture;
 import com.pikume.back.user.application.dto.NicknameReservationResult;
 import com.pikume.back.user.application.port.in.QueryUserProfileUseCase;
 import com.pikume.back.user.application.port.out.CheckUserUniquenessPort;
@@ -457,7 +458,7 @@ class NicknameWebContractTest {
 				ModelAndViewContainer mavContainer,
 				@NotNull NativeWebRequest webRequest,
 				WebDataBinderFactory binderFactory) {
-			return new UserPrincipal(USER_ID, "현재닉");
+			return UserPrincipalFixture.create(USER_ID, "현재닉");
 		}
 	}
 

@@ -68,7 +68,6 @@ public class GoogleAuthenticationLifecycleService implements
 		}
 		clientCallback.validateTarget(client);
 
-		LocalDateTime now = utcNow();
 		String attemptId = UUID.randomUUID().toString();
 		String oidcState = GoogleCredentialCryptography.randomToken(32);
 		String nonce = GoogleCredentialCryptography.randomToken(32);
@@ -82,6 +81,7 @@ public class GoogleAuthenticationLifecycleService implements
 		}
 		if (!StringUtils.hasText(authorizationUrl)) throw GoogleAuthException.unavailable();
 
+		LocalDateTime now = utcNow();
 		GoogleAuthenticationAttempt attempt = new GoogleAuthenticationAttempt(
 				attemptId, purpose, client, userId,
 				clientState, codeChallenge, GoogleCredentialCryptography.sha256Hex(oidcState), nonce, oidcVerifier,

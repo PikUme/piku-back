@@ -171,7 +171,7 @@ class BearerTokenAuthenticationFilterTest {
 				"user-1",
 				"password",
 				"nickname",
-				new UserAvatarReference("avatar.webp", false, false));
+				new UserAvatarReference("avatar.webp", false, false), false);
 		given(jwtTokenProvider.validateToken("access-token")).willReturn(true);
 		given(jwtTokenProvider.getUserIdFromToken("access-token")).willReturn("user-1");
 		given(queryUserIdentityUseCase.queryUserIdentityById("user-1")).willReturn(Optional.of(user));

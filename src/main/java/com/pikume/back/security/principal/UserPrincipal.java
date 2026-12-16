@@ -18,10 +18,6 @@ public class UserPrincipal implements UserDetails {
 	private final UserAvatarReference avatarReference;
 	private final boolean onboardingRequired;
 
-	public UserPrincipal(String id, String nickname) {
-		this(id, nickname, null, false);
-	}
-
 	public static UserPrincipal from(UserIdentityView user) {
 		return new UserPrincipal(user.id(), user.nickname(), user.avatarReference(), user.onboardingRequired());
 	}

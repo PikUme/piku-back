@@ -1,7 +1,5 @@
 package com.pikume.back.user.auth.adapter.in.web.dto.request;
 
-import com.pikume.back.user.auth.domain.google.GoogleAuthenticationClient;
-import com.pikume.back.user.auth.domain.google.GoogleAuthenticationPurpose;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -12,8 +10,8 @@ import jakarta.validation.constraints.Pattern;
 public record GoogleLoginAuthenticationAttemptRequest(
 		@NotNull
 		@Schema(implementation = String.class, allowableValues = {"LOGIN"})
-		GoogleAuthenticationPurpose purpose,
-		@NotNull GoogleAuthenticationClient client,
+		String purpose,
+		@NotNull @Schema(implementation = String.class, allowableValues = {"WEB", "MOBILE"}) String client,
 		@NotBlank @Pattern(regexp = CODE_CHALLENGE_PATTERN) String codeChallenge,
 		@NotBlank @Pattern(regexp = STATE_PATTERN) String state) {
 

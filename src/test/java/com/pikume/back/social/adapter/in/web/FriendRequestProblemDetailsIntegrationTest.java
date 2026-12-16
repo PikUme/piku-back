@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pikume.back.character.adapter.out.persistence.CharacterJpaRepository;
 import com.pikume.back.notification.adapter.out.persistence.NotificationJpaRepository;
 import com.pikume.back.security.principal.UserPrincipal;
+import com.pikume.back.testsupport.UserPrincipalFixture;
 import com.pikume.back.social.adapter.out.persistence.FriendJpaRepository;
 import com.pikume.back.social.adapter.out.persistence.FriendRequestJpaRepository;
 import com.pikume.back.testsupport.FixedCharacterCatalogIsolationConfiguration;
@@ -79,7 +80,7 @@ class FriendRequestProblemDetailsIntegrationTest {
 		User requester = saveUser("requester");
 		User target = saveUser("target");
 		String requestBody = objectMapper.writeValueAsString(Map.of("toUserId", target.getId()));
-		UserPrincipal principal = new UserPrincipal(requester.getId(), requester.getNickname());
+		UserPrincipal principal = UserPrincipalFixture.create(requester.getId(), requester.getNickname());
 
 		mockMvc.perform(post("/api/relation")
 					.with(user(principal))

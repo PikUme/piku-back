@@ -9,6 +9,7 @@ import com.pikume.back.user.auth.adapter.in.web.dto.request.GoogleLoginAuthentic
 import com.pikume.back.user.auth.adapter.out.config.GoogleAuthClientCallbackProperties;
 import com.pikume.back.user.auth.adapter.out.config.GoogleAuthenticationClientCallbackAdapter;
 import com.pikume.back.security.principal.UserPrincipal;
+import com.pikume.back.testsupport.UserPrincipalFixture;
 import com.pikume.back.user.auth.application.port.in.CancelGoogleAuthenticationAttemptUseCase;
 import com.pikume.back.user.auth.application.port.in.ExchangeGoogleAuthenticationProofUseCase;
 import com.pikume.back.user.auth.application.port.in.HandleGoogleAuthenticationCallbackUseCase;
@@ -251,7 +252,7 @@ class GoogleAuthBoundaryControllerTest {
 		given(query.queryAuthenticationMethods("user-1"))
 				.willThrow(new DataAccessResourceFailureException("private database endpoint"));
 		MockMvc mockMvc = mvc(new GoogleAuthenticationMethodsController(query));
-		UserPrincipal principal = new UserPrincipal("user-1", "pikume");
+		UserPrincipal principal = UserPrincipalFixture.create("user-1", "pikume");
 		SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
 				principal, null, principal.getAuthorities()));
 

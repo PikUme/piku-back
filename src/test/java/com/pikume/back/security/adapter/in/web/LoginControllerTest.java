@@ -16,7 +16,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.pikume.back.security.principal.UserPrincipal;
+import com.pikume.back.testsupport.UserPrincipalFixture;
 import com.pikume.back.global.dto.MessageResponse;
 import com.pikume.back.global.error.CommonProblemType;
 import com.pikume.back.global.error.ProblemDetailFactory;
@@ -167,10 +167,10 @@ class LoginControllerTest {
 		LoginRequest request = new LoginRequest("user@example.com", "password");
 		LoginResult loginResult = new LoginResult(
 				"access-token", "refresh-token",
-				new LoginResult.UserInfo("user-1", "pikume", new UserAvatarReference("avatar", false, false)));
+				new LoginResult.UserInfo("user-1", "pikume", new UserAvatarReference("avatar", false, false), false));
 		given(loginUseCase.login(any(LoginCommand.class))).willReturn(loginResult);
 		given(authUserResponseMapper.toDisplayUserInfo(loginResult.userInfo()))
-				.willReturn(new UserInfo("user-1", "pikume", "https://assets.example.com/avatar"));
+				.willReturn(new UserInfo("user-1", "pikume", "https://assets.example.com/avatar", false));
 
 		mockMvc.perform(post("/api/auth/login")
 					.contentType(MediaType.APPLICATION_JSON)
@@ -230,7 +230,7 @@ class LoginControllerTest {
 		request.addHeader(AuthWebConstants.DEVICE_ID_HEADER, "ios");
 
 		ResponseEntity<?> response = loginController.logout(
-				new UserPrincipal("user1", "pikume"),
+				UserPrincipalFixture.create("user1", "pikume"),
 				request);
 
 		assertThat(response.getStatusCode().value()).isEqualTo(200);

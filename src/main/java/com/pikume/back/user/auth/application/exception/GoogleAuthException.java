@@ -4,7 +4,7 @@ public class GoogleAuthException extends RuntimeException {
 
 	private final String code;
 
-	public GoogleAuthException(String code, String detail) {
+	private GoogleAuthException(String code, String detail) {
 		super(detail);
 		this.code = code;
 	}

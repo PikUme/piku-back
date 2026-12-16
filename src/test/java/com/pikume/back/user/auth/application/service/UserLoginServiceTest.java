@@ -35,7 +35,7 @@ class UserLoginServiceTest {
 		given(users.queryUserIdentityByEmail("user@example.com")).willReturn(Optional.of(
 				new UserIdentityView(
 						"user-1", "protected", "pikume",
-						new UserAvatarReference("avatar", false, false))));
+						new UserAvatarReference("avatar", false, false), false)));
 		given(passwords.matches("raw", "protected")).willReturn(true);
 		given(tokens.generateAccessToken("user-1")).willReturn("access");
 		given(tokens.generateRefreshToken()).willReturn("refresh");
@@ -73,7 +73,7 @@ class UserLoginServiceTest {
 	void preservesRefreshSessionKeyWhenDeviceIdIsAbsent() {
 		given(users.queryUserIdentityByEmail("user@example.com")).willReturn(Optional.of(
 				new UserIdentityView("user-1", "protected", "pikume",
-						new UserAvatarReference("avatar", false, false))));
+						new UserAvatarReference("avatar", false, false), false)));
 		given(passwords.matches("raw", "protected")).willReturn(true);
 		given(tokens.generateAccessToken("user-1")).willReturn("access");
 		given(tokens.generateRefreshToken()).willReturn("refresh");
@@ -91,7 +91,7 @@ class UserLoginServiceTest {
 		given(users.queryUserIdentityByEmail("user@example.com")).willReturn(Optional.of(
 				new UserIdentityView(
 						"user-1", "protected", "pikume",
-						new UserAvatarReference("avatar", false, false))));
+						new UserAvatarReference("avatar", false, false), false)));
 		given(passwords.matches("wrong", "protected")).willReturn(false);
 
 		assertThatThrownBy(() -> service.login(new LoginCommand("user@example.com", "wrong", "device-1")))
@@ -106,7 +106,7 @@ class UserLoginServiceTest {
 		given(users.queryUserIdentityByEmail("user@example.com")).willReturn(Optional.of(
 				new UserIdentityView(
 						"user-1", null, "pikume",
-						new UserAvatarReference("avatar", false, false))));
+						new UserAvatarReference("avatar", false, false), false)));
 
 		assertThatThrownBy(() -> service.login(new LoginCommand("user@example.com", "raw", "device-1")))
 				.isInstanceOf(InvalidCredentialsException.class);

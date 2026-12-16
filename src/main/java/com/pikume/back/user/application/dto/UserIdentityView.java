@@ -7,11 +7,4 @@ public record UserIdentityView(
 		UserAvatarReference avatarReference,
 		boolean onboardingRequired
 ) {
-	public UserIdentityView(
-			String id,
-			String passwordHash,
-			String nickname,
-			UserAvatarReference avatarReference) {
-		this(id, passwordHash, nickname, avatarReference, false);
-	}
 }

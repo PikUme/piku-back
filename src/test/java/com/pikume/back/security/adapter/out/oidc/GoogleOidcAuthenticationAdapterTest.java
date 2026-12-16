@@ -39,12 +39,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.BrokenBarrierException;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -118,6 +121,27 @@ class GoogleOidcAuthenticationAdapterTest {
 				PROVIDER_CODE,
 				SERVER_VERIFIER,
 				EXPECTED_NONCE);
+
+		assertThat(identity.subject()).isEqualTo(SUBJECT);
+		assertThat(identity.email()).isEqualTo(EMAIL);
+		fixture.server().verify();
+	}
+
+	@Test
+	@DisplayName("accepts an audience array containing only the configured client")
+	void acceptsSingleAudienceArray() {
+		Fixture fixture = fixture(enabledProperties());
+		JwtClaims validClaims = validClaims(EXPECTED_NONCE);
+		JwtClaims claimsWithAudienceArray = new JwtClaims(
+				validClaims.issuer(), List.of(CLIENT_ID), validClaims.subject(), validClaims.email(),
+				validClaims.emailVerified(), validClaims.nonce(), null, validClaims.expiration());
+		String idToken = signedIdToken(FIRST_KEY_PAIR, KEY_ID, claimsWithAudienceArray);
+		expectDiscovery(fixture.server());
+		expectTokenExchange(fixture.server(), idToken, PROVIDER_CODE, SERVER_VERIFIER);
+		expectJwks(fixture.server(), jwksJson(KEY_ID, FIRST_KEY_PAIR));
+
+		GoogleOidcIdentity identity = fixture.adapter().exchangeAuthorizationCode(
+				PROVIDER_CODE, SERVER_VERIFIER, EXPECTED_NONCE);
 
 		assertThat(identity.subject()).isEqualTo(SUBJECT);
 		assertThat(identity.email()).isEqualTo(EMAIL);
@@ -353,6 +377,126 @@ class GoogleOidcAuthenticationAdapterTest {
 	}
 
 	@Test
+	@Timeout(value = 20, unit = TimeUnit.SECONDS)
+	@DisplayName("shares concurrent discovery failures and retries on a later request")
+	void sharesFailedDiscoveryRefreshAndAllowsLaterRetry() throws Exception {
+		Fixture fixture = fixture(enabledProperties());
+		int requestCount = 6;
+		CyclicBarrier requestsReady = new CyclicBarrier(requestCount + 1);
+		CountDownLatch discoveryRequestStarted = new CountDownLatch(1);
+		CountDownLatch releaseDiscoveryResponse = new CountDownLatch(1);
+		fixture.server().expect(requestTo(DISCOVERY_URI))
+				.andExpect(method(HttpMethod.GET))
+				.andRespond(request -> {
+					discoveryRequestStarted.countDown();
+					awaitLatch(releaseDiscoveryResponse);
+					return withServiceUnavailable().createResponse(request);
+				});
+
+		List<Thread> workers = new CopyOnWriteArrayList<>();
+		ExecutorService executor = trackedExecutor(requestCount, workers);
+		try {
+			List<Future<String>> authorizationUrls = new java.util.ArrayList<>();
+			for (int index = 0; index < requestCount; index++) {
+				authorizationUrls.add(executor.submit(() -> {
+					awaitBarrier(requestsReady);
+					return fixture.adapter().createAuthorizationUrl(
+							"saved-oidc-state", EXPECTED_NONCE, CLIENT_CHALLENGE);
+				}));
+			}
+
+			requestsReady.await(5, TimeUnit.SECONDS);
+			assertThat(discoveryRequestStarted.await(5, TimeUnit.SECONDS)).isTrue();
+			awaitRefreshWaiters(workers, requestCount - 1);
+			releaseDiscoveryResponse.countDown();
+			for (Future<String> authorizationUrl : authorizationUrls) {
+				assertThatThrownBy(authorizationUrl::get)
+						.isInstanceOf(ExecutionException.class)
+						.hasCauseInstanceOf(GoogleOidcProviderUnavailableException.class);
+			}
+
+			fixture.server().verify();
+			fixture.server().reset();
+			expectDiscovery(fixture.server());
+			assertThat(fixture.adapter().createAuthorizationUrl(
+					"saved-oidc-state", EXPECTED_NONCE, CLIENT_CHALLENGE))
+					.contains(AUTHORIZATION_ENDPOINT);
+			fixture.server().verify();
+		} finally {
+			releaseDiscoveryResponse.countDown();
+			executor.shutdownNow();
+			executor.awaitTermination(5, TimeUnit.SECONDS);
+		}
+	}
+
+	@Test
+	@Timeout(value = 20, unit = TimeUnit.SECONDS)
+	@DisplayName("shares concurrent JWKS failures and retries on a later callback")
+	void sharesFailedJwksRefreshAndAllowsLaterRetry() throws Exception {
+		Fixture fixture = fixture(enabledProperties());
+		String rotatedKeyId = "failed-then-retried-key";
+		String initialIdToken = signedIdToken(FIRST_KEY_PAIR, KEY_ID, validClaims(EXPECTED_NONCE));
+		String rotatedIdToken = signedIdToken(ROTATED_KEY_PAIR, rotatedKeyId, validClaims(EXPECTED_NONCE));
+		int callbackCount = 6;
+		String providerCode = "concurrent-jwks-failure-code";
+		CyclicBarrier tokenResponsesReady = new CyclicBarrier(callbackCount + 1);
+		CountDownLatch jwksRequestStarted = new CountDownLatch(1);
+		CountDownLatch releaseJwksResponse = new CountDownLatch(1);
+		expectDiscovery(fixture.server());
+		expectTokenExchange(fixture.server(), initialIdToken, "initial-provider-code", SERVER_VERIFIER);
+		expectJwks(fixture.server(), jwksJson(KEY_ID, FIRST_KEY_PAIR));
+		fixture.server().expect(ExpectedCount.times(callbackCount), requestTo(TOKEN_ENDPOINT))
+				.andExpect(method(HttpMethod.POST))
+				.andExpect(content().formData(tokenForm(providerCode, SERVER_VERIFIER)))
+				.andRespond(request -> {
+					awaitBarrier(tokenResponsesReady);
+					return withSuccess(tokenResponse(rotatedIdToken), MediaType.APPLICATION_JSON)
+							.createResponse(request);
+				});
+		fixture.server().expect(requestTo(JWKS_URI))
+				.andExpect(method(HttpMethod.GET))
+				.andRespond(request -> {
+					jwksRequestStarted.countDown();
+					awaitLatch(releaseJwksResponse);
+					return withServiceUnavailable().createResponse(request);
+				});
+		fixture.adapter().exchangeAuthorizationCode("initial-provider-code", SERVER_VERIFIER, EXPECTED_NONCE);
+
+		List<Thread> workers = new CopyOnWriteArrayList<>();
+		ExecutorService executor = trackedExecutor(callbackCount, workers);
+		try {
+			List<Future<GoogleOidcIdentity>> callbacks = new java.util.ArrayList<>();
+			for (int index = 0; index < callbackCount; index++) {
+				callbacks.add(executor.submit(() -> fixture.adapter().exchangeAuthorizationCode(
+						providerCode, SERVER_VERIFIER, EXPECTED_NONCE)));
+			}
+
+			tokenResponsesReady.await(5, TimeUnit.SECONDS);
+			assertThat(jwksRequestStarted.await(5, TimeUnit.SECONDS)).isTrue();
+			awaitRefreshWaiters(workers, callbackCount - 1);
+			releaseJwksResponse.countDown();
+			for (Future<GoogleOidcIdentity> callback : callbacks) {
+				assertThatThrownBy(callback::get)
+						.isInstanceOf(ExecutionException.class)
+						.hasCauseInstanceOf(GoogleOidcProviderUnavailableException.class);
+			}
+
+			fixture.server().verify();
+			fixture.server().reset();
+			expectTokenExchange(fixture.server(), rotatedIdToken, "retry-provider-code", SERVER_VERIFIER);
+			expectJwks(fixture.server(), jwksJson(rotatedKeyId, ROTATED_KEY_PAIR));
+			GoogleOidcIdentity retriedIdentity = fixture.adapter().exchangeAuthorizationCode(
+					"retry-provider-code", SERVER_VERIFIER, EXPECTED_NONCE);
+			assertThat(retriedIdentity.subject()).isEqualTo(SUBJECT);
+			fixture.server().verify();
+		} finally {
+			releaseJwksResponse.countDown();
+			executor.shutdownNow();
+			executor.awaitTermination(5, TimeUnit.SECONDS);
+		}
+	}
+
+	@Test
 	@DisplayName("maps token endpoint rejection without returning provider details or credentials")
 	void mapsRejectedAuthorizationCodeWithoutSensitiveDetails() {
 		Fixture fixture = fixture(enabledProperties());
@@ -435,6 +579,9 @@ class GoogleOidcAuthenticationAdapterTest {
 						EXPECTED_NONCE, Instant.now().plusSeconds(300))),
 				Arguments.of("audience", claims("https://accounts.google.com", "another-client", SUBJECT, EMAIL, true,
 						EXPECTED_NONCE, Instant.now().plusSeconds(300))),
+				Arguments.of("additional audience", new JwtClaims(
+						"https://accounts.google.com", List.of(CLIENT_ID, "untrusted-client"), SUBJECT, EMAIL, true,
+						EXPECTED_NONCE, CLIENT_ID, Instant.now().plusSeconds(300))),
 				Arguments.of("expiration", claims("https://accounts.google.com", CLIENT_ID, SUBJECT, EMAIL, true,
 						EXPECTED_NONCE, Instant.now().minusSeconds(30))),
 				Arguments.of("nonce", claims("https://accounts.google.com", CLIENT_ID, SUBJECT, EMAIL, true,
@@ -460,7 +607,7 @@ class GoogleOidcAuthenticationAdapterTest {
 				Arguments.of("audience type", claims("https://accounts.google.com", 42, SUBJECT, EMAIL, true,
 						EXPECTED_NONCE, Instant.now().plusSeconds(300))),
 				Arguments.of("azp type", new JwtClaims(
-						"https://accounts.google.com", List.of(CLIENT_ID, "other-client"), SUBJECT, EMAIL, true,
+						"https://accounts.google.com", CLIENT_ID, SUBJECT, EMAIL, true,
 						EXPECTED_NONCE, 42, Instant.now().plusSeconds(300))));
 	}
 
@@ -567,6 +714,31 @@ class GoogleOidcAuthenticationAdapterTest {
 			Thread.currentThread().interrupt();
 			throw new IOException("Interrupted while waiting for a test coordination latch.", exception);
 		}
+	}
+
+	private static ExecutorService trackedExecutor(int count, List<Thread> workers) {
+		return Executors.newFixedThreadPool(count, task -> {
+			Thread worker = new Thread(task);
+			workers.add(worker);
+			return worker;
+		});
+	}
+
+	private static void awaitRefreshWaiters(List<Thread> workers, int expected) {
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
+		while (System.nanoTime() < deadline) {
+			long waiting = workers.stream()
+					.filter(worker -> worker.getState() == Thread.State.WAITING)
+					.filter(worker -> Arrays.stream(worker.getStackTrace()).anyMatch(frame ->
+							frame.getClassName().equals(GoogleOidcAuthenticationAdapter.class.getName())
+									&& frame.getMethodName().equals("awaitRefresh")))
+					.count();
+			if (waiting >= expected) {
+				return;
+			}
+			LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+		}
+		throw new AssertionError("Concurrent refresh callers did not wait for the shared result.");
 	}
 
 	private static void awaitBarrier(CyclicBarrier barrier) throws IOException {

@@ -6,7 +6,7 @@ import com.pikume.back.PikuBackApplication;
 import com.pikume.back.global.config.OpenApiConfig;
 import com.pikume.back.global.config.OpenApiSecuritySchemeNames;
 import com.pikume.back.security.adapter.out.token.JwtTokenProvider;
-import com.pikume.back.security.principal.UserPrincipal;
+import com.pikume.back.testsupport.UserPrincipalFixture;
 import com.pikume.back.user.application.dto.UserAvatarReference;
 import com.pikume.back.user.application.dto.UserIdentityView;
 import com.pikume.back.user.application.port.in.QueryUserIdentityUseCase;
@@ -170,19 +170,19 @@ class GoogleAuthenticationOpenApiTest {
 				.content(json(Map.of("verifier", VERIFIER))))
 			.andExpect(status().isNoContent()).andReturn();
 		MvcResult protectedAttempt = mockMvc.perform(post("/api/users/me/auth/google/attempts")
-				.with(user(new UserPrincipal(USER_ID, "openapi-user")))
+				.with(user(UserPrincipalFixture.create(USER_ID, "openapi-user")))
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json(Map.of("purpose", "LINK", "client", "WEB", "codeChallenge", CHALLENGE,
 						"state", "link-state"))))
 			.andExpect(status().isOk()).andReturn();
 		MvcResult protectedInitialPasswordAttempt = mockMvc.perform(post("/api/users/me/auth/google/attempts")
-				.with(user(new UserPrincipal(USER_ID, "openapi-user")))
+				.with(user(UserPrincipalFixture.create(USER_ID, "openapi-user")))
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json(Map.of("purpose", "INITIAL_PASSWORD", "client", "WEB", "codeChallenge", CHALLENGE,
 						"state", "initial-password-state"))))
 			.andExpect(status().isOk()).andReturn();
 		MvcResult invalidProtectedPurpose = mockMvc.perform(post("/api/users/me/auth/google/attempts")
-				.with(user(new UserPrincipal(USER_ID, "openapi-user")))
+				.with(user(UserPrincipalFixture.create(USER_ID, "openapi-user")))
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json(Map.of("purpose", "LOGIN", "client", "WEB", "codeChallenge", CHALLENGE,
 						"state", "invalid-protected-purpose"))))
@@ -190,16 +190,16 @@ class GoogleAuthenticationOpenApiTest {
 			.andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
 			.andReturn();
 		MvcResult protectedProof = mockMvc.perform(post("/api/users/me/auth/google/proofs")
-				.with(user(new UserPrincipal(USER_ID, "openapi-user")))
+				.with(user(UserPrincipalFixture.create(USER_ID, "openapi-user")))
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json(Map.of("attemptId", ATTEMPT_ID, "completionCode", COMPLETION_CODE,
 						"verifier", VERIFIER))))
 			.andExpect(status().isOk()).andReturn();
 		MvcResult methods = mockMvc.perform(get("/api/users/me/auth/methods")
-				.with(user(new UserPrincipal(USER_ID, "openapi-user"))))
+				.with(user(UserPrincipalFixture.create(USER_ID, "openapi-user"))))
 			.andExpect(status().isOk()).andReturn();
 		MvcResult linkedMethods = mockMvc.perform(get("/api/users/me/auth/methods")
-				.with(user(new UserPrincipal(LINKED_USER_ID, "linked-openapi-user"))))
+				.with(user(UserPrincipalFixture.create(LINKED_USER_ID, "linked-openapi-user"))))
 			.andExpect(status().isOk()).andReturn();
 		MvcResult unauthenticated = mockMvc.perform(get("/api/users/me/auth/methods"))
 				.andExpect(status().isUnauthorized()).andReturn();
@@ -259,7 +259,7 @@ class GoogleAuthenticationOpenApiTest {
 		assertThat(onboardingProblem.path("instance").asText()).isEqualTo("/api/users/me/auth/methods");
 
 		JsonNode document = objectMapper.readTree(mockMvc.perform(get("/v3/api-docs/user")
-				.with(user(new UserPrincipal("openapi-docs", "openapi-docs"))))
+				.with(user(UserPrincipalFixture.create("openapi-docs", "openapi-docs"))))
 				.andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
 		assertResponse(document, "/api/auth/google/attempts", "post", loginAttempt,
 				MediaType.APPLICATION_JSON_VALUE, Set.of("attemptId", "authorizationUrl", "expiresAt"));

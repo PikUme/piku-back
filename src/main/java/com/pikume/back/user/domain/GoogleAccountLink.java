@@ -34,14 +34,10 @@ public class GoogleAccountLink extends BaseEntity {
 	private String googleLinkVersion;
 
 	public GoogleAccountLink(String userId, String googleSubject, String googleEmail) {
-		this(userId, googleSubject, googleEmail, UUID.randomUUID().toString());
-	}
-
-	public GoogleAccountLink(String userId, String googleSubject, String googleEmail, String googleLinkVersion) {
 		this.userId = requireText(userId, "userId");
 		this.googleSubject = requireText(googleSubject, "googleSubject");
 		this.googleEmail = requireText(googleEmail, "googleEmail");
-		this.googleLinkVersion = requireText(googleLinkVersion, "googleLinkVersion");
+		this.googleLinkVersion = UUID.randomUUID().toString();
 	}
 
 	public void updateVerifiedGoogleEmail(String googleEmail) {

@@ -8,6 +8,9 @@ import com.pikume.back.user.auth.application.port.out.GoogleAuthenticationStoreP
 import com.pikume.back.user.auth.domain.google.GoogleAuthenticationAttempt;
 import com.pikume.back.user.auth.domain.google.GoogleAuthenticationClient;
 import com.pikume.back.user.auth.domain.google.GoogleAuthenticationPurpose;
+import io.lettuce.core.RedisBusyException;
+import io.lettuce.core.RedisLoadingException;
+import io.lettuce.core.RedisReadOnlyException;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.RecoverableDataAccessException;
@@ -256,23 +259,23 @@ public class RedisGoogleAuthenticationStoreAdapter implements GoogleAuthenticati
 		return mapResult(fields).map(this::toProof);
 	}
 
-	static String attemptKey(String attemptId) {
+	private static String attemptKey(String attemptId) {
 		return PREFIX + ":attempt:" + attemptId;
 	}
 
-	static String oidcKey(String oidcStateHash) {
+	private static String oidcKey(String oidcStateHash) {
 		return PREFIX + ":oidc:" + oidcStateHash;
 	}
 
-	static String completionKey(String completionCodeHash) {
+	private static String completionKey(String completionCodeHash) {
 		return PREFIX + ":completion:" + completionCodeHash;
 	}
 
-	static String proofKey(String proofHash) {
+	private static String proofKey(String proofHash) {
 		return PREFIX + ":proof:" + proofHash;
 	}
 
-	static String activeKey(String attemptId) {
+	private static String activeKey(String attemptId) {
 		return PREFIX + ":active:" + attemptId;
 	}
 
@@ -324,6 +327,9 @@ public class RedisGoogleAuthenticationStoreAdapter implements GoogleAuthenticati
 					|| current instanceof TransientDataAccessException
 					|| current instanceof RecoverableDataAccessException
 					|| current instanceof RedisConnectionFailureException
+					|| current instanceof RedisLoadingException
+					|| current instanceof RedisBusyException
+					|| current instanceof RedisReadOnlyException
 					|| current instanceof SocketTimeoutException
 					|| current instanceof TimeoutException) return true;
 		}

@@ -65,8 +65,12 @@ class GoogleAuthenticationLifecycleServiceTest {
 	@DisplayName("인증 시작은 별도 OIDC PKCE와 5분 만료를 기록한다")
 	void createsAttemptWithSeparateOidcPkceAndFiveMinuteExpiry() {
 		given(availability.isEnabled()).willReturn(true);
+		Instant startedAt = clock.instant();
 		given(oidc.createAuthorizationUrl(anyString(), anyString(), anyString()))
-				.willReturn("https://accounts.google.com/auth");
+				.willAnswer(invocation -> {
+					clock.advance(Duration.ofSeconds(37));
+					return "https://accounts.google.com/auth";
+				});
 		doAnswer(invocation -> {
 			attemptRef.set(invocation.getArgument(0));
 			return null;
@@ -77,7 +81,9 @@ class GoogleAuthenticationLifecycleServiceTest {
 
 		GoogleAuthenticationAttempt attempt = attemptRef.get();
 		assertThat(result.attemptId()).isEqualTo(attempt.getAttemptId());
-		assertThat(result.expiresAt()).isEqualTo(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC).plusMinutes(5));
+		assertThat(clock.instant()).isEqualTo(startedAt.plusSeconds(37));
+		assertThat(result.expiresAt()).isEqualTo(LocalDateTime.ofInstant(startedAt.plusSeconds(37), ZoneOffset.UTC)
+				.plusMinutes(5));
 		assertThat(attempt.getAttemptExpiresAt()).isEqualTo(result.expiresAt());
 		assertThat(attempt.getClientPkceChallenge()).isEqualTo(CLIENT_CHALLENGE);
 		ArgumentCaptor<String> oidcState = ArgumentCaptor.forClass(String.class);

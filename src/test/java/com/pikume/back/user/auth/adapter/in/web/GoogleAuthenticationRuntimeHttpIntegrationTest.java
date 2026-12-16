@@ -167,6 +167,11 @@ class GoogleAuthenticationRuntimeHttpIntegrationTest {
 				String.class);
 
 		assertThat(login.getStatusCode()).isEqualTo(HttpStatus.OK);
+		JsonNode loginBody = objectMapper.readTree(login.getBody());
+		assertThat(loginBody.path("user").path("id").asText()).isEqualTo(member.getId());
+		assertThat(loginBody.path("user").path("nickname").asText()).isEqualTo("runtime-http-member");
+		assertThat(loginBody.path("user").path("onboardingRequired").isBoolean()).isTrue();
+		assertThat(loginBody.path("user").path("onboardingRequired").asBoolean()).isFalse();
 		String originalAccessToken = bearerToken(login.getHeaders());
 		String refreshCookie = cookiePair(login.getHeaders());
 		String refreshToken = cookieValue(refreshCookie);
@@ -281,17 +286,15 @@ class GoogleAuthenticationRuntimeHttpIntegrationTest {
 		String fixture = hasPassword ? "pass" : "no-pass";
 		String serviceEmail = "google-runtime-linked-" + fixture + "@example.test";
 		String googleEmail = "different-google-" + fixture + "@example.test";
-		String googleLinkVersion = "runtime-link-" + fixture;
 		User member = users.saveAndFlush(new User(
 				serviceEmail,
 				hasPassword ? passwordProtection.protect("runtime-linked-password") : null,
 				"g-link-" + fixture,
 				1L));
-		googleAccountLinks.saveAndFlush(new GoogleAccountLink(
-				member.getId(),
-				"runtime-google-subject-" + fixture,
-				googleEmail,
-				googleLinkVersion));
+		GoogleAccountLink googleLink = new GoogleAccountLink(
+				member.getId(), "runtime-google-subject-" + fixture, googleEmail);
+		String googleLinkVersion = googleLink.getGoogleLinkVersion();
+		googleAccountLinks.saveAndFlush(googleLink);
 		String accessToken = jwtTokenProvider.generateAccessToken(member.getId());
 
 		ResponseEntity<String> methods = http.exchange(

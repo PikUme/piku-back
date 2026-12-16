@@ -1,5 +1,9 @@
 package com.pikume.back.user.auth.adapter.in.web;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pikume.back.security.adapter.in.web.AuthWebConstants;
@@ -13,6 +17,7 @@ import com.pikume.back.user.domain.User;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -42,6 +47,7 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -214,6 +220,85 @@ class GoogleAuthenticationEnabledHttpIntegrationTest {
 
 		verify(oidc).createAuthorizationUrl(anyString(), anyString(), anyString());
 		verify(oidc).exchangeAuthorizationCode(eq(PROVIDER_CODE), anyString(), anyString());
+	}
+
+	@Test
+	@DisplayName("callback and rejected proof credentials stay out of framework logs at TRACE")
+	void doesNotLogCallbackCredentialsWhenFrameworkTracingIsEnabled() throws Exception {
+		HttpResponse<String> started = post("/api/auth/google/attempts", Map.of(
+				"purpose", "LOGIN", "client", "WEB", "codeChallenge", s256Challenge(CLIENT_VERIFIER),
+				"state", CLIENT_STATE));
+		assertThat(started.statusCode()).isEqualTo(HttpStatus.OK.value());
+		JsonNode startBody = objectMapper.readTree(started.body());
+		String authorizationUrl = startBody.path("authorizationUrl").asText();
+		String oidcState = query(URI.create(authorizationUrl)).get("state");
+		assertThat(oidcState).isNotBlank();
+
+		Logger root = (Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+		Logger web = (Logger) LoggerFactory.getLogger("org.springframework.web");
+		Logger security = (Logger) LoggerFactory.getLogger("org.springframework.security");
+		Level webLevel = web.getLevel();
+		Level securityLevel = security.getLevel();
+		boolean webAdditive = web.isAdditive();
+		boolean securityAdditive = security.isAdditive();
+		ListAppender<ILoggingEvent> logs = new ListAppender<>();
+		logs.setContext(root.getLoggerContext());
+		logs.start();
+		root.addAppender(logs);
+		web.addAppender(logs);
+		security.addAppender(logs);
+		web.setAdditive(false);
+		security.setAdditive(false);
+		web.setLevel(Level.TRACE);
+		security.setLevel(Level.TRACE);
+		try {
+			for (String name : List.of(
+					"org.springframework.web.servlet.DispatcherServlet",
+					"org.springframework.web.method.HandlerMethod",
+					"org.springframework.web.servlet.mvc.method.annotation.ExceptionHandlerExceptionResolver",
+					"org.springframework.security.web.FilterChainProxy",
+					"org.springframework.security.web.access.intercept.RequestMatcherDelegatingAuthorizationManager")) {
+				Logger logger = (Logger) LoggerFactory.getLogger(name);
+				assertThat(logger.getEffectiveLevel()).as(name).isEqualTo(Level.INFO);
+			}
+
+			HttpResponse<String> callback = get("/api/auth/google/callback?state="
+					+ URLEncoder.encode(oidcState, StandardCharsets.UTF_8)
+					+ "&code=" + URLEncoder.encode(PROVIDER_CODE, StandardCharsets.UTF_8));
+			assertThat(callback.statusCode()).isEqualTo(HttpStatus.FOUND.value());
+			String location = callback.headers().firstValue(HttpHeaders.LOCATION).orElseThrow();
+			String completionCode = query(URI.create(location)).get("completionCode");
+			assertThat(completionCode).isNotBlank();
+			String invalidCompletionCode = "synthetic-invalid-completion-code!";
+			String invalidVerifier = "synthetic-invalid-verifier!";
+			HttpResponse<String> rejected = post("/api/auth/google/proofs", Map.of(
+					"attemptId", startBody.path("attemptId").asText(),
+					"completionCode", invalidCompletionCode,
+					"verifier", invalidVerifier));
+			assertThat(rejected.statusCode()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+			JsonNode fieldErrors = objectMapper.readTree(rejected.body()).path("fieldErrors");
+			assertThat(fieldErrors.has("completionCode")).isTrue();
+			assertThat(fieldErrors.has("verifier")).isTrue();
+			assertThat(rejected.body()).doesNotContain(invalidCompletionCode, invalidVerifier);
+
+			String messages;
+			synchronized (logs) {
+				messages = logs.list.stream().map(ILoggingEvent::getFormattedMessage)
+						.collect(Collectors.joining("\n"));
+			}
+			assertThat(messages).contains("GoogleAuthenticationController#exchangeLoginProof");
+			assertThat(messages).doesNotContain(oidcState, PROVIDER_CODE, CLIENT_STATE, completionCode, location,
+					invalidCompletionCode, invalidVerifier);
+		} finally {
+			root.detachAppender(logs);
+			web.detachAppender(logs);
+			security.detachAppender(logs);
+			web.setLevel(webLevel);
+			security.setLevel(securityLevel);
+			web.setAdditive(webAdditive);
+			security.setAdditive(securityAdditive);
+			logs.stop();
+		}
 	}
 
 	@Test

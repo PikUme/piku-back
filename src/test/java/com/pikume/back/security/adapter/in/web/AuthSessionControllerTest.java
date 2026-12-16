@@ -36,7 +36,8 @@ class AuthSessionControllerTest {
 		UserInfo displayUserInfo = new UserInfo(
 				"user-1",
 				"pikume",
-				"https://assets.example.com/piku/public/characters/fixed/base_image_1.webp");
+				"https://assets.example.com/piku/public/characters/fixed/base_image_1.webp",
+				false);
 		org.mockito.BDDMockito.given(authUserResponseMapper.toDisplayUserInfo(userDetails)).willReturn(displayUserInfo);
 		MockMvc mockMvc = mockMvcWith(userDetails);
 

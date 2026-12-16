@@ -111,7 +111,8 @@ class AuthSessionSecurityIntegrationTest {
 				new UserAvatarReference(
 						"public/characters/fixed/base_image_1.webp",
 						false,
-						true));
+						true),
+				false);
 		given(queryUserIdentityUseCase.queryUserIdentityById(userId)).willReturn(Optional.of(user));
 		String accessToken = jwtProvider.generateAccessToken(userId);
 
@@ -152,7 +153,8 @@ class AuthSessionSecurityIntegrationTest {
 				new UserAvatarReference(
 						"public/characters/fixed/boundary-user.webp",
 						false,
-						true));
+						true),
+				false);
 		given(queryUserIdentityUseCase.queryUserIdentityById(userId)).willReturn(Optional.of(user));
 		String accessToken = jwtProvider.generateAccessToken(userId);
 

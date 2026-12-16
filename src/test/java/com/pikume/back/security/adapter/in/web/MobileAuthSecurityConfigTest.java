@@ -51,7 +51,7 @@ class MobileAuthSecurityConfigTest {
 						"user-1",
 						"pikume",
 						new UserAvatarReference(
-								"https://assets.example.com/avatar.png", true, false)));
+								"https://assets.example.com/avatar.png", true, false), false));
 		given(loginUseCase.login(any())).willReturn(result);
 
 		mockMvc.perform(post("/api/mobile/auth/login")

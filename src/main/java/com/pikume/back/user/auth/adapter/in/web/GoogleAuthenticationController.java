@@ -10,6 +10,7 @@ import com.pikume.back.user.auth.application.port.in.CancelGoogleAuthenticationA
 import com.pikume.back.user.auth.application.port.in.ExchangeGoogleAuthenticationProofUseCase;
 import com.pikume.back.user.auth.application.port.in.HandleGoogleAuthenticationCallbackUseCase;
 import com.pikume.back.user.auth.application.port.in.StartGoogleAuthenticationAttemptUseCase;
+import com.pikume.back.user.auth.domain.google.GoogleAuthenticationClient;
 import com.pikume.back.user.auth.domain.google.GoogleAuthenticationPurpose;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.headers.Header;
@@ -60,8 +61,17 @@ public class GoogleAuthenticationController {
 	@PostMapping("/attempts")
 	public ResponseEntity<GoogleAuthenticationAttemptResponse> startLogin(
 			@Valid @RequestBody GoogleLoginAuthenticationAttemptRequest request) {
-		if (request.purpose() != GoogleAuthenticationPurpose.LOGIN) throw GoogleAuthException.invalidRequest();
-		var result = startUseCase.start(request.purpose(), request.client(), request.codeChallenge(), request.state(), null);
+		GoogleAuthenticationPurpose purpose;
+		GoogleAuthenticationClient client;
+		try {
+			purpose = GoogleAuthenticationPurpose.valueOf(request.purpose());
+			client = GoogleAuthenticationClient.valueOf(request.client());
+		} catch (IllegalArgumentException exception) {
+			throw GoogleAuthException.invalidRequest();
+		}
+		if (purpose != GoogleAuthenticationPurpose.LOGIN) throw GoogleAuthException.invalidRequest();
+		var result = startUseCase.start(purpose, client,
+				request.codeChallenge(), request.state(), null);
 		return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
 				GoogleAuthenticationAttemptResponse.from(result));
 	}

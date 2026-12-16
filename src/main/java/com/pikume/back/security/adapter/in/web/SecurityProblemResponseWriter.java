@@ -27,7 +27,7 @@ public class SecurityProblemResponseWriter {
 		write(request, response, problemType, detail, null);
 	}
 
-	public void write(HttpServletRequest request, HttpServletResponse response,
+	void write(HttpServletRequest request, HttpServletResponse response,
 			ApiProblemType problemType, String detail, String code) throws IOException {
 		if (response.isCommitted()) {
 			return;

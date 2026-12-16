@@ -24,7 +24,47 @@ class UserIdentityQueryServiceTest {
 	private final UserIdentityQueryService service = new UserIdentityQueryService(users, avatarResolver);
 
 	@Test
-	@DisplayName("현재 회원의 가입 상태를 인증 조회 모델에 전달한다")
+	@DisplayName("사용자 ID로 기존 회원의 인증 식별 정보를 조회한다")
+	void queryUserIdentityByIdReturnsCompleteUserIdentity() {
+		User user = new User("user-id", "user@example.com", "encoded-password", "pikume", 1L);
+		AvatarCharacterSelection selection = new AvatarCharacterSelection("user-id", 1L);
+		UserAvatarReference avatarReference = new UserAvatarReference("avatar.webp", false, true);
+		given(users.loadForSession("user-id")).willReturn(Optional.of(user));
+		given(avatarResolver.resolveRequired(List.of(selection))).willReturn(Map.of(selection, avatarReference));
+
+		Optional<UserIdentityView> result = service.queryUserIdentityById("user-id");
+
+		assertThat(result).isPresent();
+		UserIdentityView identity = result.orElseThrow();
+		assertThat(identity.id()).isEqualTo("user-id");
+		assertThat(identity.passwordHash()).isEqualTo("encoded-password");
+		assertThat(identity.nickname()).isEqualTo("pikume");
+		assertThat(identity.avatarReference()).isEqualTo(avatarReference);
+		assertThat(identity.onboardingRequired()).isFalse();
+	}
+
+	@Test
+	@DisplayName("이메일로 기존 회원의 인증 식별 정보를 조회한다")
+	void queryUserIdentityByEmailReturnsCompleteUserIdentity() {
+		User user = new User("user-id", "user@example.com", "encoded-password", "pikume", 1L);
+		AvatarCharacterSelection selection = new AvatarCharacterSelection("user-id", 1L);
+		UserAvatarReference avatarReference = new UserAvatarReference("avatar.webp", false, true);
+		given(users.loadForLogin("user@example.com")).willReturn(Optional.of(user));
+		given(avatarResolver.resolveRequired(List.of(selection))).willReturn(Map.of(selection, avatarReference));
+
+		Optional<UserIdentityView> result = service.queryUserIdentityByEmail("user@example.com");
+
+		assertThat(result).isPresent();
+		UserIdentityView identity = result.orElseThrow();
+		assertThat(identity.id()).isEqualTo("user-id");
+		assertThat(identity.passwordHash()).isEqualTo("encoded-password");
+		assertThat(identity.nickname()).isEqualTo("pikume");
+		assertThat(identity.avatarReference()).isEqualTo(avatarReference);
+		assertThat(identity.onboardingRequired()).isFalse();
+	}
+
+	@Test
+	@DisplayName("가입 미완료 회원의 상태를 인증 조회 모델에 전달한다")
 	void includesOnboardingStateInIdentityView() {
 		User user = new User("user-id", "user@example.com", null, "temporary", 1L);
 		user.markOnboardingRequired();
@@ -36,7 +76,11 @@ class UserIdentityQueryServiceTest {
 		Optional<UserIdentityView> result = service.queryUserIdentityById("user-id");
 
 		assertThat(result).isPresent();
-		assertThat(result.orElseThrow().onboardingRequired()).isTrue();
-		assertThat(result.orElseThrow().avatarReference()).isEqualTo(avatarReference);
+		UserIdentityView identity = result.orElseThrow();
+		assertThat(identity.id()).isEqualTo("user-id");
+		assertThat(identity.passwordHash()).isNull();
+		assertThat(identity.nickname()).isEqualTo("temporary");
+		assertThat(identity.avatarReference()).isEqualTo(avatarReference);
+		assertThat(identity.onboardingRequired()).isTrue();
 	}
 }

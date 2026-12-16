@@ -17,6 +17,7 @@ import org.springframework.web.context.request.NativeWebRequest;
 import org.springframework.web.method.support.HandlerMethodArgumentResolver;
 import org.springframework.web.method.support.ModelAndViewContainer;
 import com.pikume.back.security.principal.UserPrincipal;
+import com.pikume.back.testsupport.UserPrincipalFixture;
 import com.pikume.back.global.error.ProblemDetailFactory;
 import com.pikume.back.global.exception.GlobalExceptionHandler;
 import com.pikume.back.social.adapter.in.web.problem.SocialProblemType;
@@ -57,7 +58,7 @@ class CommentControllerTest {
 
 	@BeforeEach
 	void setUp() {
-		userDetails = new UserPrincipal("viewer-id", "viewer");
+		userDetails = UserPrincipalFixture.create("viewer-id", "viewer");
 		mockMvc = MockMvcBuilders.standaloneSetup(commentController)
 				.setCustomArgumentResolvers(
 						new AuthenticationPrincipalResolver(userDetails),

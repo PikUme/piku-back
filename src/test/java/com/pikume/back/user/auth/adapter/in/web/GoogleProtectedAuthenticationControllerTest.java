@@ -3,6 +3,7 @@ package com.pikume.back.user.auth.adapter.in.web;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pikume.back.global.error.ProblemDetailFactory;
 import com.pikume.back.security.principal.UserPrincipal;
+import com.pikume.back.testsupport.UserPrincipalFixture;
 import com.pikume.back.user.auth.application.port.out.GoogleAuthenticationAvailabilityPort;
 import com.pikume.back.user.auth.application.port.out.GoogleAuthenticationClientCallbackPort;
 import com.pikume.back.user.auth.application.port.out.GoogleAuthenticationStorePort;
@@ -172,7 +173,7 @@ class GoogleProtectedAuthenticationControllerTest {
 	}
 
 	private void setAuthenticatedPrincipal(String userId) {
-		UserPrincipal principal = new UserPrincipal(userId, "pikume");
+		UserPrincipal principal = UserPrincipalFixture.create(userId, "pikume");
 		SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
 				principal, null, principal.getAuthorities()));
 	}
