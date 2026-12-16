@@ -2,6 +2,7 @@ package com.pikume.back.user.auth.adapter.out.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static com.pikume.back.user.domain.UserAgreementAcceptanceFixture.acceptanceAt;
 
 import com.pikume.back.user.adapter.out.persistence.UserJpaRepository;
 import com.pikume.back.user.adapter.out.persistence.UserAgreementPersistenceAdapter;
@@ -27,8 +28,6 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.time.LocalDateTime;
-import java.time.Clock;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -209,11 +208,6 @@ class SignUpTransactionMySqlIntegrationTest {
 
 	private User register(User user) {
 		return transactions.register(user, UserAgreementAcceptance.forSignup(true, true));
-	}
-
-	private static UserAgreementAcceptance acceptanceAt(LocalDateTime acceptedAt) {
-		Clock clock = Clock.fixed(acceptedAt.toInstant(ZoneOffset.UTC), ZoneOffset.UTC);
-		return UserAgreementAcceptance.forSignup(true, true, clock);
 	}
 
 	private static User user(String email, String nickname) {

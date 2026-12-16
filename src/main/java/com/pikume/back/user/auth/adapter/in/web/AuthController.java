@@ -13,6 +13,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import com.pikume.back.global.dto.MessageResponse;
+import com.pikume.back.global.error.ValidationProblemDetail;
 import com.pikume.back.user.auth.application.port.in.ResetPasswordUseCase;
 import com.pikume.back.user.auth.application.port.in.SignUpUseCase;
 import com.pikume.back.user.auth.application.port.in.VerifyEmailUseCase;
@@ -52,7 +53,7 @@ public class AuthController {
 							schema = @Schema(implementation = MessageResponse.class))),
 			@ApiResponse(responseCode = "400", description = "잘못된 요청",
 					content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
-							schema = @Schema(implementation = SignupProblemDetail.class)))
+							schema = @Schema(implementation = ValidationProblemDetail.class)))
 	})
 	@PostMapping("/signup")
 	public ResponseEntity<?> signup(@Valid @RequestBody SignupRequest dto) {
@@ -124,27 +125,5 @@ public class AuthController {
 	@GetMapping("/email-domains")
 	public ResponseEntity<List<String>> getAllowedEmailDomains() {
 		return ResponseEntity.ok(queryAllowedEmailUseCase.queryAllowedEmailDomains());
-	}
-
-	@Schema(name = "SignupProblemDetail", description = "회원가입 요청 오류")
-	public static class SignupProblemDetail {
-		@Schema(description = "문제 유형 URI", format = "uri", requiredMode = Schema.RequiredMode.REQUIRED)
-		public String type;
-
-		@Schema(description = "문제 제목", requiredMode = Schema.RequiredMode.REQUIRED)
-		public String title;
-
-		@Schema(description = "HTTP 상태 코드", requiredMode = Schema.RequiredMode.REQUIRED)
-		public Integer status;
-
-		@Schema(description = "문제 상세", requiredMode = Schema.RequiredMode.REQUIRED)
-		public String detail;
-
-		@Schema(description = "요청 경로", format = "uri-reference", requiredMode = Schema.RequiredMode.REQUIRED)
-		public String instance;
-
-		@Schema(description = "필드 경로별 검증 오류. 검증 실패에만 포함될 수 있습니다.",
-				requiredMode = Schema.RequiredMode.NOT_REQUIRED)
-		public Map<String, String> fieldErrors;
 	}
 }

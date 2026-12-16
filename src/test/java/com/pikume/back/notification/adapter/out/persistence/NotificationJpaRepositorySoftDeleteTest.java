@@ -170,7 +170,9 @@ class NotificationJpaRepositorySoftDeleteTest {
 		Notification notification = notificationJpaRepository.save(
 				new Notification("receiver-id", "sender-id", NotificationType.COMMENT, 10L));
 		notification.delete();
-		return notificationJpaRepository.saveAndFlush(notification);
+		notification = notificationJpaRepository.saveAndFlush(notification);
+		entityManager.refresh(notification);
+		return notification;
 	}
 
 	private void setUpdatedAt(Long notificationId, LocalDateTime updatedAt) {

@@ -24,7 +24,7 @@ public final class UserAgreementAcceptance {
 		return forSignup(termsAccepted, privacyAccepted, Clock.systemUTC());
 	}
 
-	public static UserAgreementAcceptance forSignup(boolean termsAccepted, boolean privacyAccepted, Clock clock) {
+	static UserAgreementAcceptance forSignup(boolean termsAccepted, boolean privacyAccepted, Clock clock) {
 		List<UserAgreementType> missingTypes = missingTypesForSignup(termsAccepted, privacyAccepted);
 		if (!missingTypes.isEmpty()) {
 			throw new UserAgreementConsentRequiredException(EnumSet.copyOf(missingTypes));

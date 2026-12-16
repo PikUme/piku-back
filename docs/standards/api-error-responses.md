@@ -23,7 +23,7 @@
 
 ## 공용 구현 기준
 
-`ProblemDetailFactory`는 API 실패 응답을 생성하는 유일한 공용 Factory다. 모듈별 Factory나 별도의 Problem Details 조립 코드를 새로 만들지 않는다.
+`ProblemDetailFactory`는 API 실패 응답을 생성하는 유일한 공용 Factory다. 모듈별 Factory나 별도의 Problem Details 조립 코드를 새로 만들지 않는다. 일반 오류는 `ProblemDetail`을 반환하고, 검증 오류는 `ProblemDetail`을 상속한 `ValidationProblemDetail`을 반환한다. 검증 오류의 `fieldErrors`는 해당 타입의 명시적인 선택 필드이므로 응답 최상위에 직렬화되고 Swagger도 같은 타입을 참조한다. 일반 오류에는 이 필드를 설정하지 않는다.
 
 아래 코드는 문서 소스코드 금지 원칙의 예외이며 현재 공용 구현과 함께 유지한다.
 
@@ -39,13 +39,42 @@ public class ProblemDetailFactory {
 		return problemDetail;
 	}
 
-	public ProblemDetail validation(String detail, String instance, Map<String, String> fieldErrors) {
-		ProblemDetail problemDetail = create(ValidationProblemType.INVALID_REQUEST, detail, instance);
-		problemDetail.setProperty("fieldErrors", fieldErrors);
-		return problemDetail;
+	public ValidationProblemDetail validation(String detail, String instance, Map<String, String> fieldErrors) {
+		return new ValidationProblemDetail(
+				create(ValidationProblemType.INVALID_REQUEST, detail, instance), fieldErrors);
+	}
+}
+
+@Schema(name = "ValidationProblemDetail", requiredProperties = {"type", "title", "status", "detail", "instance"})
+public final class ValidationProblemDetail extends ProblemDetail {
+	private final Map<String, String> fieldErrors;
+
+	ValidationProblemDetail(ProblemDetail source, Map<String, String> fieldErrors) {
+		super(source);
+		this.fieldErrors = Collections.unmodifiableMap(new LinkedHashMap<>(fieldErrors));
+	}
+
+	@Schema(requiredMode = Schema.RequiredMode.NOT_REQUIRED, additionalPropertiesSchema = String.class)
+	public Map<String, String> getFieldErrors() {
+		return fieldErrors;
+	}
+
+	@Override
+	@Schema(hidden = true)
+	public Map<String, Object> getProperties() {
+		return super.getProperties();
+	}
+
+	@Override
+	@Schema(implementation = String.class, format = "uri-reference",
+			requiredMode = Schema.RequiredMode.REQUIRED)
+	public URI getInstance() {
+		return super.getInstance();
 	}
 }
 ```
+
+`ValidationProblemDetail`은 Spring `ProblemDetail`의 공용 Factory 결과를 복사하고 검증 확장 `fieldErrors`만 추가한다. 공통 필수 필드의 type은 URI, 상대 요청 경로를 담는 instance는 URI-reference 형식으로 문서화한다. Spring `ProblemDetail`의 확장 `properties` Map에는 값을 다시 넣지 않으며 Swagger에서도 감춰 중첩 `properties`나 중복 필드가 생기지 않게 한다.
 
 공용 Factory의 필드 구성이나 검증 오류 확장 방식이 변경되면 이 코드와 API 오류 응답 테스트를 함께 갱신한다.
 

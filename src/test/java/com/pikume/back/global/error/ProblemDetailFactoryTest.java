@@ -1,5 +1,7 @@
 package com.pikume.back.global.error;
 
+import io.swagger.v3.core.converter.ModelConverters;
+import io.swagger.v3.oas.models.media.Schema;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.ProblemDetail;
@@ -28,6 +30,7 @@ class ProblemDetailFactoryTest {
 		assertThat(problemDetail.getStatus()).isEqualTo(404);
 		assertThat(problemDetail.getDetail()).isEqualTo("요청한 리소스를 찾을 수 없습니다.");
 		assertThat(problemDetail.getInstance()).isEqualTo(URI.create("/api/test"));
+		assertThat(problemDetail).isExactlyInstanceOf(ProblemDetail.class);
 	}
 
 	@Test
@@ -44,6 +47,24 @@ class ProblemDetailFactoryTest {
 		assertThat(problemDetail.getStatus()).isEqualTo(400);
 		assertThat(problemDetail.getDetail()).isEqualTo("요청 값이 올바르지 않습니다.");
 		assertThat(problemDetail.getInstance()).isEqualTo(URI.create("/api/diary"));
-		assertThat(problemDetail.getProperties()).containsEntry("fieldErrors", Map.of("content", "비어 있을 수 없습니다."));
+		assertThat(problemDetail).isInstanceOf(ValidationProblemDetail.class);
+		assertThat(((ValidationProblemDetail) problemDetail).getFieldErrors())
+				.containsEntry("content", "비어 있을 수 없습니다.");
+		assertThat(problemDetail.getProperties()).isNullOrEmpty();
+	}
+
+	@Test
+	@DisplayName("OpenAPI 3.0은 검증 오류를 flat fieldErrors로 문서화한다")
+	void validationSchemaHasNoPropertiesWrapperAndKeepsRelativeInstanceFormat() {
+		Schema<?> schema = ModelConverters.getInstance(false).read(ValidationProblemDetail.class)
+				.get("ValidationProblemDetail");
+		Map<String, Schema> properties = schema.getProperties();
+
+		assertThat(properties).doesNotContainKey("properties");
+		assertThat(properties).containsKey("fieldErrors");
+		assertThat(((Schema<?>) properties.get("type")).getFormat()).isEqualTo("uri");
+		assertThat(((Schema<?>) properties.get("instance")).getFormat()).isEqualTo("uri-reference");
+		assertThat(schema.getRequired()).contains("type", "title", "status", "detail", "instance")
+				.doesNotContain("fieldErrors");
 	}
 }
