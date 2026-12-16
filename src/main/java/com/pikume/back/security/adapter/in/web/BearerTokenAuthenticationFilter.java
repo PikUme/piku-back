@@ -108,7 +108,8 @@ public class BearerTokenAuthenticationFilter extends OncePerRequestFilter {
 		String path = request.getRequestURI();
 		String method = request.getMethod();
 		if ("OPTIONS".equals(method)) return true;
-		if (isMethodAndPath(method, path, "GET", "/api/users/me/onboarding")
+		if (isMethodAndPath(method, path, "GET", "/api/auth/me")
+				|| isMethodAndPath(method, path, "GET", "/api/users/me/onboarding")
 				|| isMethodAndPath(method, path, "PATCH", "/api/users/me/onboarding")
 				|| isMethodAndPath(method, path, "POST", "/api/auth/reissue")
 				|| isMethodAndPath(method, path, "POST", "/api/auth/logout")

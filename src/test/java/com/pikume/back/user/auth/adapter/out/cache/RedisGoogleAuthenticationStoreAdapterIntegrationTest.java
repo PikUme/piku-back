@@ -2,6 +2,7 @@ package com.pikume.back.user.auth.adapter.out.cache;
 
 import com.pikume.back.user.auth.application.dto.GoogleAuthenticationProofResult;
 import com.pikume.back.user.auth.application.exception.GoogleAuthException;
+import com.pikume.back.user.auth.application.model.GoogleOidcIdentity;
 import com.pikume.back.user.auth.domain.google.GoogleAuthenticationClient;
 import com.pikume.back.user.auth.domain.google.GoogleAuthenticationPurpose;
 import org.junit.jupiter.api.AfterAll;
@@ -9,6 +10,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.data.redis.connection.DataType;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -24,6 +27,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import java.net.SocketTimeoutException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
@@ -168,6 +172,10 @@ class RedisGoogleAuthenticationStoreAdapterIntegrationTest {
 				proof.googleProofToken(), GoogleAuthenticationPurpose.LINK,
 				GoogleAuthenticationClient.MOBILE, userId))
 				.isEmpty();
+		assertThat(fixture.credentials.consume(
+				proof.googleProofToken(), GoogleAuthenticationPurpose.LINK,
+				GoogleAuthenticationClient.WEB, "protected-user-b"))
+				.isEmpty();
 		assertThat(fixture.credentials.findValid(
 				proof.googleProofToken(), GoogleAuthenticationPurpose.LINK, GoogleAuthenticationClient.WEB, userId))
 				.isPresent();
@@ -246,6 +254,71 @@ class RedisGoogleAuthenticationStoreAdapterIntegrationTest {
 		assertThat(keysFor("completion")).isEmpty();
 		assertThat(keysFor("proof")).isEmpty();
 		assertThat(completionCode).isNotBlank();
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {"oidc", "attempt"})
+	@DisplayName("TTL이 없는 OIDC 또는 시도 키는 남아 있어도 callback을 진행하지 않는다")
+	void rejectsCallbackWhenCredentialHasNoExpiry(String stage) {
+		GoogleAuthenticationRedisTestFixture fixture = new GoogleAuthenticationRedisTestFixture(redis);
+		var flow = fixture.start(GoogleAuthenticationPurpose.LOGIN, GoogleAuthenticationClient.WEB, null);
+		String key = persistStage(stage);
+
+		assertThatThrownBy(() -> fixture.complete(flow))
+				.isInstanceOfSatisfying(GoogleAuthException.class,
+						exception -> assertThat(exception.code()).isEqualTo("GOOGLE_INVALID_REQUEST"));
+		assertThat(redis.hasKey(key)).isTrue();
+		assertThat(keysFor("completion")).isEmpty();
+		assertThat(fixture.oidc.exchangedProviderCode).isNull();
+	}
+
+	@Test
+	@DisplayName("callback 처리 중 시도 키의 TTL이 사라지면 완료 코드를 발급하지 않는다")
+	void rejectsCallbackCompletionWhenAttemptHasNoExpiry() {
+		GoogleAuthenticationRedisTestFixture fixture = new GoogleAuthenticationRedisTestFixture(redis);
+		fixture.start(GoogleAuthenticationPurpose.LOGIN, GoogleAuthenticationClient.WEB, null);
+		String oidcKey = keysFor("oidc").iterator().next();
+		String oidcHash = oidcKey.substring((GOOGLE_AUTH_PREFIX + "oidc:").length());
+		var attempt = fixture.store.claimCallbackByOidcStateHash(oidcHash).orElseThrow();
+		String key = persistStage("attempt");
+
+		assertThat(fixture.store.completeCallback(attempt.getAttemptId(), "completion-hash",
+				new GoogleOidcIdentity("subject", "google@example.test"),
+				LocalDateTime.now(ZoneOffset.UTC).plusMinutes(1))).isFalse();
+		assertThat(redis.hasKey(key)).isTrue();
+		assertThat(keysFor("completion")).isEmpty();
+	}
+
+	@Test
+	@DisplayName("완료 코드 키에 TTL이 없으면 키가 남아 있어도 증거를 발급하지 않는다")
+	void rejectsCompletionWithoutExpiry() {
+		GoogleAuthenticationRedisTestFixture fixture = new GoogleAuthenticationRedisTestFixture(redis);
+		var flow = fixture.start(GoogleAuthenticationPurpose.LOGIN, GoogleAuthenticationClient.WEB, null);
+		fixture.complete(flow);
+		String key = persistStage("completion");
+
+		assertInvalidCredential(() -> fixture.exchange(
+				flow, flow.clientVerifier(), GoogleAuthenticationPurpose.LOGIN, null));
+		assertThat(redis.hasKey(key)).isTrue();
+		assertThat(keysFor("proof")).isEmpty();
+	}
+
+	@Test
+	@DisplayName("TTL이 없는 증거 키는 조회하거나 소비할 수 없다")
+	void rejectsProofWithoutExpiry() {
+		GoogleAuthenticationRedisTestFixture fixture = new GoogleAuthenticationRedisTestFixture(redis);
+		var flow = fixture.start(GoogleAuthenticationPurpose.LOGIN, GoogleAuthenticationClient.WEB, null);
+		fixture.complete(flow);
+		var proof = fixture.exchange(flow, flow.clientVerifier(), GoogleAuthenticationPurpose.LOGIN, null);
+		String key = persistStage("proof");
+
+		assertThat(fixture.credentials.findValid(
+				proof.googleProofToken(), GoogleAuthenticationPurpose.LOGIN, GoogleAuthenticationClient.WEB, null))
+				.isEmpty();
+		assertThat(fixture.credentials.consume(
+				proof.googleProofToken(), GoogleAuthenticationPurpose.LOGIN, GoogleAuthenticationClient.WEB, null))
+				.isEmpty();
+		assertThat(redis.hasKey(key)).isTrue();
 	}
 
 	@Test
@@ -381,7 +454,8 @@ class RedisGoogleAuthenticationStoreAdapterIntegrationTest {
 		loseNextScriptReply.set(true);
 		assertThatThrownBy(() -> fixture.credentials.consume(
 				proof.googleProofToken(), GoogleAuthenticationPurpose.LOGIN, GoogleAuthenticationClient.WEB, null))
-				.isInstanceOf(RuntimeException.class);
+				.isInstanceOfSatisfying(GoogleAuthException.class,
+						exception -> assertThat(exception.code()).isEqualTo("GOOGLE_UNAVAILABLE"));
 
 		assertThat(fixture.credentials.findValid(
 				proof.googleProofToken(), GoogleAuthenticationPurpose.LOGIN, GoogleAuthenticationClient.WEB, null))
@@ -468,6 +542,15 @@ class RedisGoogleAuthenticationStoreAdapterIntegrationTest {
 			Long actualEpochMillis = redis.execute(PEXPIRETIME, List.of(key));
 			assertThat(actualEpochMillis).isBetween(lowerEpochMillis, upperEpochMillis);
 		}
+	}
+
+	private String persistStage(String stage) {
+		Set<String> keys = keysFor(stage);
+		assertThat(keys).hasSize(1);
+		String key = keys.iterator().next();
+		assertThat(redis.persist(key)).isTrue();
+		assertThat(redis.getExpire(key, TimeUnit.MILLISECONDS)).isEqualTo(-1L);
+		return key;
 	}
 
 	private void expireImmediately(String stage) {

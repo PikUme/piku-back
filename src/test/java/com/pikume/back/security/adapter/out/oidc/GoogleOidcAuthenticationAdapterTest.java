@@ -15,8 +15,11 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.mock.http.client.MockClientHttpResponse;
 import org.springframework.test.web.client.ExpectedCount;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.util.LinkedMultiValueMap;
@@ -24,6 +27,7 @@ import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.util.UriComponentsBuilder;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.net.URLDecoder;
@@ -76,6 +80,7 @@ class GoogleOidcAuthenticationAdapterTest {
 	private static final String EXPECTED_NONCE = "saved-attempt-nonce";
 	private static final String SUBJECT = "google-subject-for-test";
 	private static final String EMAIL = "google-user@example.com";
+	private static final int MAX_RESPONSE_BYTES = 256 * 1024;
 	private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 	private static final KeyPair FIRST_KEY_PAIR = createRsaKeyPair();
 	private static final KeyPair ROTATED_KEY_PAIR = createRsaKeyPair();
@@ -494,6 +499,93 @@ class GoogleOidcAuthenticationAdapterTest {
 			executor.shutdownNow();
 			executor.awaitTermination(5, TimeUnit.SECONDS);
 		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {"discovery", "token", "jwks"})
+	@DisplayName("stops reading oversized responses without a length header")
+	void boundsProviderResponseReads(String endpoint) {
+		Fixture fixture = fixture(enabledProperties());
+		ByteArrayInputStream body = new ByteArrayInputStream(new byte[MAX_RESPONSE_BYTES + 8192]);
+		if (!endpoint.equals("discovery")) {
+			expectDiscovery(fixture.server());
+		}
+		if (endpoint.equals("jwks")) {
+			expectTokenExchange(fixture.server(),
+					signedIdToken(FIRST_KEY_PAIR, KEY_ID, validClaims(EXPECTED_NONCE)),
+					PROVIDER_CODE, SERVER_VERIFIER);
+		}
+		String uri = switch (endpoint) {
+			case "discovery" -> DISCOVERY_URI;
+			case "token" -> TOKEN_ENDPOINT;
+			default -> JWKS_URI;
+		};
+		fixture.server().expect(requestTo(uri))
+				.andExpect(method(endpoint.equals("token") ? HttpMethod.POST : HttpMethod.GET))
+				.andRespond(request -> new MockClientHttpResponse(body, HttpStatus.OK));
+
+		assertThatThrownBy(() -> {
+			if (endpoint.equals("discovery")) {
+				fixture.adapter().createAuthorizationUrl("saved-oidc-state", EXPECTED_NONCE, CLIENT_CHALLENGE);
+			} else {
+				fixture.adapter().exchangeAuthorizationCode(PROVIDER_CODE, SERVER_VERIFIER, EXPECTED_NONCE);
+			}
+		}).isInstanceOf(GoogleOidcProviderUnavailableException.class);
+		assertThat(body.available()).isEqualTo(8191);
+		fixture.server().verify();
+	}
+
+	@Test
+	@DisplayName("accepts discovery, token and JWKS responses exactly at the size limit")
+	void acceptsProviderResponsesAtSizeLimit() {
+		Fixture fixture = fixture(enabledProperties());
+		String idToken = signedIdToken(FIRST_KEY_PAIR, KEY_ID, validClaims(EXPECTED_NONCE));
+		fixture.server().expect(requestTo(DISCOVERY_URI))
+				.andExpect(method(HttpMethod.GET))
+				.andRespond(withSuccess(padToLimit(discoveryDocument()), MediaType.APPLICATION_JSON));
+		fixture.server().expect(requestTo(TOKEN_ENDPOINT))
+				.andExpect(method(HttpMethod.POST))
+				.andExpect(content().formData(tokenForm(PROVIDER_CODE, SERVER_VERIFIER)))
+				.andRespond(withSuccess(padToLimit(tokenResponse(idToken)), MediaType.APPLICATION_JSON));
+		fixture.server().expect(requestTo(JWKS_URI))
+				.andExpect(method(HttpMethod.GET))
+				.andRespond(withSuccess(padToLimit(jwksJson(KEY_ID, FIRST_KEY_PAIR)), MediaType.APPLICATION_JSON));
+
+		GoogleOidcIdentity identity = fixture.adapter().exchangeAuthorizationCode(
+				PROVIDER_CODE, SERVER_VERIFIER, EXPECTED_NONCE);
+
+		assertThat(identity.subject()).isEqualTo(SUBJECT);
+		fixture.server().verify();
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("invalidProviderResponses")
+	@DisplayName("maps redirects and invalid provider JSON to unavailable")
+	void rejectsInvalidProviderResponses(String scenario, HttpStatus status, String body) {
+		Fixture fixture = fixture(enabledProperties());
+		expectDiscovery(fixture.server());
+		fixture.server().expect(requestTo(TOKEN_ENDPOINT))
+				.andExpect(method(HttpMethod.POST))
+				.andRespond(request -> new MockClientHttpResponse(
+						body.getBytes(StandardCharsets.UTF_8), status));
+
+		assertThatThrownBy(() -> fixture.adapter().exchangeAuthorizationCode(
+				PROVIDER_CODE, SERVER_VERIFIER, EXPECTED_NONCE))
+				.isInstanceOf(GoogleOidcProviderUnavailableException.class);
+		fixture.server().verify();
+	}
+
+	private static Stream<Arguments> invalidProviderResponses() {
+		return Stream.of(
+				Arguments.of("redirect", HttpStatus.FOUND, "{}"),
+				Arguments.of("empty", HttpStatus.OK, ""),
+				Arguments.of("malformed", HttpStatus.OK, "{"),
+				Arguments.of("trailing data", HttpStatus.OK, "{} garbage"),
+				Arguments.of("non-object", HttpStatus.OK, "[]"));
+	}
+
+	private static String padToLimit(String json) {
+		return json + " ".repeat(MAX_RESPONSE_BYTES - json.getBytes(StandardCharsets.UTF_8).length);
 	}
 
 	@Test

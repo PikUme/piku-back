@@ -148,6 +148,7 @@ class GoogleAuthBoundaryControllerTest {
 				.andExpect(jsonPath("$.title").value("Bad Request"))
 				.andExpect(jsonPath("$.status").value(400))
 				.andExpect(jsonPath("$.detail").value("요청 본문을 해석할 수 없습니다."))
+				.andExpect(jsonPath("$.fieldErrors").doesNotExist())
 				.andExpect(jsonPath("$.instance").value("/api/auth/google/attempts"))
 				.andExpect(jsonPath("$.code").value("GOOGLE_INVALID_REQUEST"));
 	}

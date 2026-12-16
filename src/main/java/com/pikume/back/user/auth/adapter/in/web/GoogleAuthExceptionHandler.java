@@ -194,9 +194,10 @@ public class GoogleAuthExceptionHandler {
 			String detail,
 			HttpServletRequest request,
 			Map<String, String> fieldErrors) {
-		ProblemDetail problem = problemDetailFactory.create(type, detail, request.getRequestURI());
+		ProblemDetail problem = fieldErrors == null || fieldErrors.isEmpty()
+				? problemDetailFactory.create(type, detail, request.getRequestURI())
+				: problemDetailFactory.validation(type, detail, request.getRequestURI(), fieldErrors);
 		if (code != null) problem.setProperty("code", code);
-		if (fieldErrors != null) problem.setProperty("fieldErrors", fieldErrors);
 		ResponseEntity.BodyBuilder response = ResponseEntity.status(type.status())
 				.header(HttpHeaders.CACHE_CONTROL, "no-store")
 				.header("Referrer-Policy", "no-referrer");

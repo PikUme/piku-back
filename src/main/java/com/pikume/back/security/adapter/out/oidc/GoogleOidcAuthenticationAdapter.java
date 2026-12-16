@@ -1,5 +1,6 @@
 package com.pikume.back.security.adapter.out.oidc;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pikume.back.user.auth.application.exception.GoogleOidcAuthorizationCodeRejectedException;
@@ -12,13 +13,12 @@ import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.RequiredTypeException;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
-import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.io.IOException;
@@ -154,25 +154,18 @@ final class GoogleOidcAuthenticationAdapter implements GoogleOidcAuthenticationP
 		form.add("redirect_uri", properties.getBackendCallbackUri().trim());
 		form.add("code_verifier", oidcPkceVerifier);
 
-		ResponseEntity<String> response;
+		JsonNode responseBody;
 		try {
-			response = restClient.post()
+			responseBody = restClient.post()
 					.uri(metadata.tokenEndpoint())
 					.contentType(MediaType.APPLICATION_FORM_URLENCODED)
 					.accept(MediaType.APPLICATION_JSON)
 					.body(form)
-					.retrieve()
-					.toEntity(String.class);
-		} catch (RestClientResponseException exception) {
-			if (exception.getStatusCode().is4xxClientError()) {
-				throw new GoogleOidcAuthorizationCodeRejectedException();
-			}
-			throw new GoogleOidcProviderUnavailableException();
+					.exchange((request, response) -> readProviderResponse(response, true).body());
 		} catch (RestClientException exception) {
 			throw new GoogleOidcProviderUnavailableException();
 		}
 
-		JsonNode responseBody = parseProviderJson(response.getBody());
 		String idToken = textValue(responseBody, "id_token");
 		if (idToken == null || idToken.isBlank() || idToken.length() > MAX_ID_TOKEN_LENGTH) {
 			throw new GoogleOidcProviderUnavailableException();
@@ -272,7 +265,7 @@ final class GoogleOidcAuthenticationAdapter implements GoogleOidcAuthenticationP
 
 	private CachedJwks loadJwks(URI jwksUri) {
 		JsonResponse response = getProviderJson(jwksUri);
-		JsonNode document = parseProviderJson(response.body());
+		JsonNode document = response.body();
 		JsonNode keysNode = document.path("keys");
 		if (!keysNode.isArray() || keysNode.isEmpty()) {
 			throw new GoogleOidcProviderUnavailableException();
@@ -343,7 +336,7 @@ final class GoogleOidcAuthenticationAdapter implements GoogleOidcAuthenticationP
 
 	private CachedValue<ProviderMetadata> loadProviderMetadata() {
 		JsonResponse response = getProviderJson(DISCOVERY_URI);
-		JsonNode document = parseProviderJson(response.body());
+		JsonNode document = response.body();
 		String issuer = textValue(document, "issuer");
 		if (!EXPECTED_ISSUER.equals(issuer)) {
 			throw new GoogleOidcProviderUnavailableException();
@@ -421,32 +414,36 @@ final class GoogleOidcAuthenticationAdapter implements GoogleOidcAuthenticationP
 
 	private JsonResponse getProviderJson(URI uri) {
 		try {
-			ResponseEntity<String> response = restClient.get()
+			return restClient.get()
 					.uri(uri)
 					.accept(MediaType.APPLICATION_JSON)
-					.retrieve()
-					.toEntity(String.class);
-			String body = response.getBody();
-			if (body == null || body.isBlank()
-					|| body.getBytes(StandardCharsets.UTF_8).length > MAX_PROVIDER_RESPONSE_BYTES) {
-				throw new GoogleOidcProviderUnavailableException();
-			}
-			return new JsonResponse(body, response.getHeaders());
+					.exchange((request, response) -> readProviderResponse(response, false));
 		} catch (RestClientException exception) {
 			throw new GoogleOidcProviderUnavailableException();
 		}
 	}
 
-	private JsonNode parseProviderJson(String json) {
-		if (json == null || json.isBlank()
-				|| json.getBytes(StandardCharsets.UTF_8).length > MAX_PROVIDER_RESPONSE_BYTES) {
+	private JsonResponse readProviderResponse(ClientHttpResponse response, boolean tokenExchange) throws IOException {
+		var status = response.getStatusCode();
+		if (tokenExchange && status.is4xxClientError()) {
+			throw new GoogleOidcAuthorizationCodeRejectedException();
+		}
+		if (!status.is2xxSuccessful()) {
 			throw new GoogleOidcProviderUnavailableException();
 		}
-		try {
-			return objectMapper.readTree(json);
-		} catch (IOException exception) {
+		byte[] body = response.getBody().readNBytes(MAX_PROVIDER_RESPONSE_BYTES + 1);
+		if (body.length == 0 || body.length > MAX_PROVIDER_RESPONSE_BYTES) {
 			throw new GoogleOidcProviderUnavailableException();
 		}
+		JsonNode document = objectMapper.readerFor(JsonNode.class)
+				.with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+				.readValue(body);
+		if (document == null || !document.isObject()) {
+			throw new GoogleOidcProviderUnavailableException();
+		}
+		HttpHeaders headers = new HttpHeaders();
+		headers.putAll(response.getHeaders());
+		return new JsonResponse(document, headers);
 	}
 
 	private static Instant expirationTime(HttpHeaders headers, Duration defaultTtl) {
@@ -561,7 +558,7 @@ final class GoogleOidcAuthenticationAdapter implements GoogleOidcAuthenticationP
 	private record ProviderMetadata(URI authorizationEndpoint, URI tokenEndpoint, URI jwksUri) {
 	}
 
-	private record JsonResponse(String body, HttpHeaders headers) {
+	private record JsonResponse(JsonNode body, HttpHeaders headers) {
 	}
 
 	private record CachedValue<T>(T value, Instant expiresAt) {

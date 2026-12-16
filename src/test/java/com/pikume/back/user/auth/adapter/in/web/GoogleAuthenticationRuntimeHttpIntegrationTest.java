@@ -1,5 +1,9 @@
 package com.pikume.back.user.auth.adapter.in.web;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pikume.back.security.adapter.in.web.AuthWebConstants;
@@ -22,7 +26,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -37,10 +42,11 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.web.servlet.mvc.method.annotation.HttpEntityMethodProcessor;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -280,9 +286,9 @@ class GoogleAuthenticationRuntimeHttpIntegrationTest {
 	}
 
 	@ParameterizedTest
-	@ValueSource(booleans = {false, true})
+	@CsvSource({"false, DEBUG", "true, TRACE"})
 	@DisplayName("실제 HTTP에서 Google 연동 회원의 비밀번호 여부와 서비스·Google 이메일을 조회한다")
-	void readsAuthenticationMethodsForGoogleLinkedMember(boolean hasPassword) throws Exception {
+	void readsAuthenticationMethodsForGoogleLinkedMember(boolean hasPassword, String logLevel) throws Exception {
 		String fixture = hasPassword ? "pass" : "no-pass";
 		String serviceEmail = "google-runtime-linked-" + fixture + "@example.test";
 		String googleEmail = "different-google-" + fixture + "@example.test";
@@ -297,11 +303,36 @@ class GoogleAuthenticationRuntimeHttpIntegrationTest {
 		googleAccountLinks.saveAndFlush(googleLink);
 		String accessToken = jwtTokenProvider.generateAccessToken(member.getId());
 
-		ResponseEntity<String> methods = http.exchange(
-				"/api/users/me/auth/methods",
-				HttpMethod.GET,
-				bearerRequest(accessToken),
-				String.class);
+		Logger logger = (Logger) LoggerFactory.getLogger(HttpEntityMethodProcessor.class);
+		Level previousLevel = logger.getLevel();
+		boolean previousAdditive = logger.isAdditive();
+		ListAppender<ILoggingEvent> capture = new ListAppender<>();
+		capture.start();
+		ResponseEntity<String> methods;
+		try {
+			logger.setLevel(Level.toLevel(logLevel));
+			logger.setAdditive(false);
+			logger.addAppender(capture);
+			methods = http.exchange(
+					"/api/users/me/auth/methods",
+					HttpMethod.GET,
+					bearerRequest(accessToken),
+					String.class);
+		} finally {
+			logger.detachAppender(capture);
+			logger.setLevel(previousLevel);
+			logger.setAdditive(previousAdditive);
+			capture.stop();
+		}
+		assertThat(capture.list.stream().anyMatch(event ->
+				event.getFormattedMessage().startsWith("Writing [")
+						&& event.getFormattedMessage().contains("GoogleAuthenticationMethodsResponse")))
+				.as("Spring logged the response DTO").isTrue();
+		assertThat(capture.list.stream().noneMatch(event -> {
+			String message = event.getFormattedMessage();
+			return message.contains(serviceEmail) || message.contains(googleEmail)
+					|| message.contains(googleLinkVersion);
+		})).as("Spring logs omit email addresses and link version").isTrue();
 
 		assertThat(methods.getStatusCode()).isEqualTo(HttpStatus.OK);
 		JsonNode body = objectMapper.readTree(methods.getBody());

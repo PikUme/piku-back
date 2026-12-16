@@ -5,6 +5,7 @@ import com.pikume.back.user.auth.adapter.in.web.dto.request.GoogleProtectedAuthe
 import com.pikume.back.user.auth.adapter.in.web.dto.request.GoogleAuthenticationProofRequest;
 import com.pikume.back.user.auth.adapter.in.web.dto.response.GoogleAuthenticationAttemptResponse;
 import com.pikume.back.user.auth.adapter.in.web.dto.response.GoogleAuthenticationProofResponse;
+import com.pikume.back.global.error.ValidationProblemDetail;
 import com.pikume.back.user.auth.application.exception.GoogleAuthException;
 import com.pikume.back.user.auth.application.port.in.ExchangeGoogleAuthenticationProofUseCase;
 import com.pikume.back.user.auth.application.port.in.StartGoogleAuthenticationAttemptUseCase;
@@ -51,7 +52,7 @@ public class GoogleProtectedAuthenticationController {
 							schema = @Schema(implementation = GoogleAuthenticationAttemptResponse.class))),
 			@ApiResponse(responseCode = "400", description = "잘못된 요청",
 					content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
-							schema = @Schema(implementation = GoogleAuthProblemDetailSchema.class))),
+							schema = @Schema(allOf = {ValidationProblemDetail.class, GoogleAuthProblemDetailSchema.class}))),
 			@ApiResponse(responseCode = "401", description = "로그인이 필요하거나 인증 정보가 유효하지 않음",
 					content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
 							schema = @Schema(implementation = GoogleAuthProblemDetailSchema.class))),
@@ -91,17 +92,15 @@ public class GoogleProtectedAuthenticationController {
 							schema = @Schema(implementation = GoogleAuthenticationProofResponse.class))),
 			@ApiResponse(responseCode = "400", description = "잘못된 요청",
 					content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
-							schema = @Schema(implementation = GoogleAuthProblemDetailSchema.class))),
+							schema = @Schema(allOf = {ValidationProblemDetail.class, GoogleAuthProblemDetailSchema.class}))),
 			@ApiResponse(responseCode = "401", description = "로그인이 필요하거나 인증 증거가 유효하지 않음",
 					content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
 							schema = @Schema(implementation = GoogleAuthProblemDetailSchema.class))),
-			@ApiResponse(responseCode = "409",
-					description = "가입 마무리가 필요하면 ONBOARDING_REQUIRED, 인증 시도 상태 충돌이면 GOOGLE_AUTH_STATE_CONFLICT",
+			@ApiResponse(responseCode = "409", description = "가입 마무리가 필요함 (ONBOARDING_REQUIRED)",
 					content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
 							schema = @Schema(implementation = GoogleAuthProblemDetailSchema.class),
 							examples = {
-							@ExampleObject(name = "onboardingRequired", value = "{\"type\":\"https://api.pikume.com/problems/user/onboarding-required\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"가입 마무리를 완료한 뒤 이용해 주세요.\",\"instance\":\"/api/users/me/auth/google/proofs\",\"code\":\"ONBOARDING_REQUIRED\"}"),
-							@ExampleObject(name = "googleAuthStateConflict", value = "{\"type\":\"https://api.pikume.com/problems/google/state-conflict\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"Google 인증 시도를 계속할 수 없습니다. 다시 시작해 주세요.\",\"instance\":\"/api/users/me/auth/google/proofs\",\"code\":\"GOOGLE_AUTH_STATE_CONFLICT\"}")
+							@ExampleObject(name = "onboardingRequired", value = "{\"type\":\"https://api.pikume.com/problems/user/onboarding-required\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"가입 마무리를 완료한 뒤 이용해 주세요.\",\"instance\":\"/api/users/me/auth/google/proofs\",\"code\":\"ONBOARDING_REQUIRED\"}")
 						})),
 	})
 	@PostMapping("/proofs")

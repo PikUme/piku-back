@@ -2,8 +2,6 @@ package com.pikume.back.user.auth.adapter.in.web;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 
-import java.util.Map;
-
 /** Swagger-only schema for the RFC 9457 response returned by Google auth endpoints. */
 @Schema(name = "GoogleAuthProblemDetail", description = "Google 인증 요청의 RFC 9457 문제 상세")
 public class GoogleAuthProblemDetailSchema {
@@ -27,6 +25,4 @@ public class GoogleAuthProblemDetailSchema {
 			example = "GOOGLE_UNAVAILABLE", requiredMode = Schema.RequiredMode.NOT_REQUIRED)
 	public String code;
 
-	@Schema(description = "필드 경로별 검증 오류", requiredMode = Schema.RequiredMode.NOT_REQUIRED)
-	public Map<String, String> fieldErrors;
 }

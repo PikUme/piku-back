@@ -137,6 +137,11 @@ class GoogleAuthenticationOpenApiTest {
 			.andExpect(status().isBadRequest())
 			.andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
 			.andReturn();
+		MvcResult invalidChallenge = mockMvc.perform(post("/api/auth/google/attempts")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json(Map.of("purpose", "LOGIN", "client", "WEB", "codeChallenge", "invalid",
+						"state", "login-state"))))
+			.andExpect(status().isBadRequest()).andReturn();
 		MvcResult callback = mockMvc.perform(get("/api/auth/google/callback")
 				.param("state", "oidc-state").param("code", "provider-code"))
 			.andExpect(status().isFound()).andReturn();
@@ -214,6 +219,39 @@ class GoogleAuthenticationOpenApiTest {
 			.andExpect(status().isConflict())
 			.andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
 			.andReturn();
+		MvcResult protectedAttemptOnboarding = mockMvc.perform(post("/api/users/me/auth/google/attempts")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer onboarding-access-token")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json(Map.of("purpose", "LINK", "client", "WEB", "codeChallenge", CHALLENGE,
+						"state", "link-state"))))
+			.andExpect(status().isConflict()).andReturn();
+		MvcResult protectedProofOnboarding = mockMvc.perform(post("/api/users/me/auth/google/proofs")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer onboarding-access-token")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json(Map.of("attemptId", ATTEMPT_ID, "completionCode", COMPLETION_CODE,
+						"verifier", VERIFIER))))
+			.andExpect(status().isConflict()).andReturn();
+
+		given(lifecycleService.start(GoogleAuthenticationPurpose.LOGIN, GoogleAuthenticationClient.WEB,
+				CHALLENGE, "conflict-state", null)).willThrow(GoogleAuthException.stateConflict());
+		given(lifecycleService.start(GoogleAuthenticationPurpose.LINK, GoogleAuthenticationClient.WEB,
+				CHALLENGE, "conflict-state", USER_ID)).willThrow(GoogleAuthException.stateConflict());
+		doThrow(GoogleAuthException.stateConflict()).when(lifecycleService).cancel(ATTEMPT_ID, VERIFIER);
+		MvcResult publicStartConflict = mockMvc.perform(post("/api/auth/google/attempts")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json(Map.of("purpose", "LOGIN", "client", "WEB", "codeChallenge", CHALLENGE,
+						"state", "conflict-state"))))
+			.andExpect(status().isConflict()).andReturn();
+		MvcResult protectedStartConflict = mockMvc.perform(post("/api/users/me/auth/google/attempts")
+				.with(user(UserPrincipalFixture.create(USER_ID, "openapi-user")))
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json(Map.of("purpose", "LINK", "client", "WEB", "codeChallenge", CHALLENGE,
+						"state", "conflict-state"))))
+			.andExpect(status().isConflict()).andReturn();
+		MvcResult cancelConflict = mockMvc.perform(post("/api/auth/google/attempts/{attemptId}/cancel", ATTEMPT_ID)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json(Map.of("verifier", VERIFIER))))
+			.andExpect(status().isConflict()).andReturn();
 		doThrow(new DataAccessResourceFailureException("isolated test failure"))
 				.when(lifecycleService).start(GoogleAuthenticationPurpose.LOGIN, GoogleAuthenticationClient.WEB,
 						CHALLENGE, "unavailable-state", null);
@@ -285,6 +323,20 @@ class GoogleAuthenticationOpenApiTest {
 				Set.of("serviceEmail", "hasPassword", "googleLinked", "googleEmail", "googleLinkVersion"));
 		JsonNode invalidPublicPurposeProblem = objectMapper.readTree(invalidPublicPurpose.getResponse().getContentAsString());
 		assertInvalidPurposeProblem(invalidPublicPurposeProblem, "/api/auth/google/attempts");
+		JsonNode validationProblem = objectMapper.readTree(invalidChallenge.getResponse().getContentAsString());
+		assertThat(validationProblem.path("type").asText()).isEqualTo("https://api.pikume.com/problems/google/invalid-request");
+		assertThat(validationProblem.path("title").asText()).isEqualTo("Bad Request");
+		assertThat(validationProblem.path("status").asInt()).isEqualTo(400);
+		assertThat(validationProblem.path("detail").asText()).isEqualTo("요청 값이 올바르지 않습니다.");
+		assertThat(validationProblem.path("instance").asText()).isEqualTo("/api/auth/google/attempts");
+		assertThat(validationProblem.path("code").asText()).isEqualTo("GOOGLE_INVALID_REQUEST");
+		assertThat(validationProblem.path("fieldErrors").path("codeChallenge").asText()).isNotBlank();
+		assertThat(invalidPublicPurposeProblem.has("fieldErrors")).isFalse();
+		assertValidationSchema(document, "/api/auth/google/attempts");
+		assertValidationSchema(document, "/api/auth/google/proofs");
+		assertValidationSchema(document, "/api/auth/google/attempts/{attemptId}/cancel");
+		assertValidationSchema(document, "/api/users/me/auth/google/attempts");
+		assertValidationSchema(document, "/api/users/me/auth/google/proofs");
 		JsonNode invalidProtectedPurposeProblem = objectMapper.readTree(invalidProtectedPurpose.getResponse().getContentAsString());
 		assertInvalidPurposeProblem(invalidProtectedPurposeProblem, "/api/users/me/auth/google/attempts");
 		JsonNode linkedMethodsBody = objectMapper.readTree(linkedMethods.getResponse().getContentAsString());
@@ -330,8 +382,18 @@ class GoogleAuthenticationOpenApiTest {
 		JsonNode methodsConflict = operation(document, "/api/users/me/auth/methods", "get").path("responses").path("409");
 		assertThat(methodsConflict.path("description").asText()).contains("ONBOARDING_REQUIRED");
 		assertProblemMatchesExample(onboardingProblem, exampleValue(methodsConflict, "onboardingRequired"));
-		assertProtectedConflictExamples(document, "/api/users/me/auth/google/attempts", "post");
-		assertProtectedConflictExamples(document, "/api/users/me/auth/google/proofs", "post");
+		assertConflictExample(document, "/api/auth/google/attempts", publicStartConflict, "googleAuthStateConflict",
+				Set.of("googleAuthStateConflict"));
+		assertConflictExample(document, "/api/users/me/auth/google/attempts", protectedStartConflict,
+				"googleAuthStateConflict", Set.of("onboardingRequired", "googleAuthStateConflict"));
+		assertConflictExample(document, "/api/users/me/auth/google/attempts", protectedAttemptOnboarding,
+				"onboardingRequired", Set.of("onboardingRequired", "googleAuthStateConflict"));
+		assertConflictExample(document, "/api/users/me/auth/google/proofs", protectedProofOnboarding,
+				"onboardingRequired", Set.of("onboardingRequired"));
+		assertConflictExample(document, "/api/auth/google/attempts/{attemptId}/cancel", cancelConflict,
+				"googleAuthStateConflict", Set.of("googleAuthStateConflict"));
+		assertThat(operation(document, "/api/auth/google/callback", "get").path("responses").has("409")).isFalse();
+		assertThat(operation(document, "/api/auth/google/proofs", "post").path("responses").has("409")).isFalse();
 		JsonNode unavailableResponse = assertUnavailableResponse(document, "/api/auth/google/attempts", "post");
 		assertUnavailableResponse(document, "/api/auth/google/callback", "get");
 		assertUnavailableResponse(document, "/api/auth/google/proofs", "post");
@@ -344,7 +406,8 @@ class GoogleAuthenticationOpenApiTest {
 				.contains("type", "title", "status", "detail", "instance")
 				.doesNotContain("fieldErrors", "code");
 		assertThat(problemSchema.path("properties").path("code").path("type").asText()).isEqualTo("string");
-		assertThat(problemSchema.path("properties").path("fieldErrors").path("type").asText()).isEqualTo("object");
+		assertThat(problemSchema.path("properties").has("fieldErrors")).isFalse();
+		assertThat(problemSchema.path("properties").has("properties")).isFalse();
 		assertThat(unavailableResponse.path("headers").has("Retry-After")).isTrue();
 		assertThat(unavailableResponse.path("headers").path("Retry-After").path("schema").path("type").asText())
 				.isEqualTo("string");
@@ -444,22 +507,19 @@ class GoogleAuthenticationOpenApiTest {
 		assertThat(security.get(0).has("JWT")).as("%s %s requires JWT", method, path).isTrue();
 	}
 
-	private void assertProtectedConflictExamples(JsonNode document, String path, String method) throws Exception {
-		JsonNode conflict = operation(document, path, method).path("responses").path("409");
-		assertThat(conflict.path("description").asText())
-				.contains("ONBOARDING_REQUIRED", "GOOGLE_AUTH_STATE_CONFLICT");
-		JsonNode onboarding = exampleValue(conflict, "onboardingRequired");
-		JsonNode stateConflict = exampleValue(conflict, "googleAuthStateConflict");
-		assertThat(onboarding.path("type").asText())
-				.isEqualTo("https://api.pikume.com/problems/user/onboarding-required");
-		assertThat(onboarding.path("status").asInt()).isEqualTo(409);
-		assertThat(onboarding.path("code").asText()).isEqualTo("ONBOARDING_REQUIRED");
-		assertThat(onboarding.path("instance").asText()).isEqualTo(path);
-		assertThat(stateConflict.path("type").asText())
-				.isEqualTo("https://api.pikume.com/problems/google/state-conflict");
-		assertThat(stateConflict.path("status").asInt()).isEqualTo(409);
-		assertThat(stateConflict.path("code").asText()).isEqualTo("GOOGLE_AUTH_STATE_CONFLICT");
-		assertThat(stateConflict.path("instance").asText()).isEqualTo(path);
+	private void assertConflictExample(JsonNode document, String path, MvcResult actual, String name,
+			Set<String> expectedExamples) throws Exception {
+		assertProblemResponse(document, path, "post", actual, true);
+		JsonNode conflict = operation(document, path, "post").path("responses").path("409");
+		JsonNode examples = conflict.path("content").path(MediaType.APPLICATION_PROBLEM_JSON_VALUE).path("examples");
+		assertThat(examples.properties().stream().map(Map.Entry::getKey).toList())
+				.containsExactlyInAnyOrderElementsOf(expectedExamples);
+		String description = conflict.path("description").asText();
+		assertThat(description.contains("ONBOARDING_REQUIRED")).isEqualTo(expectedExamples.contains("onboardingRequired"));
+		assertThat(description.contains("GOOGLE_AUTH_STATE_CONFLICT"))
+				.isEqualTo(expectedExamples.contains("googleAuthStateConflict"));
+		JsonNode body = objectMapper.readTree(actual.getResponse().getContentAsString());
+		assertProblemMatchesExample(body, exampleValue(conflict, name));
 	}
 
 	private JsonNode exampleValue(JsonNode response, String name) throws Exception {
@@ -483,10 +543,12 @@ class GoogleAuthenticationOpenApiTest {
 				.path("responses").path(Integer.toString(actual.getResponse().getStatus()));
 		JsonNode schema = resolveSchema(document,
 				response.path("content").path(MediaType.APPLICATION_PROBLEM_JSON_VALUE).path("schema"));
-		assertThat(textValues(schema.path("required")))
+		java.util.List<JsonNode> parts = schemaParts(document, schema);
+		assertThat(parts.stream().flatMap(part -> textValues(part.path("required")).stream()).toList())
 				.contains("type", "title", "status", "detail", "instance")
 				.doesNotContain("code", "fieldErrors");
-		assertThat(schema.path("properties").path("code").path("type").asText()).isEqualTo("string");
+		assertThat(parts.stream().map(part -> part.path("properties").path("code"))
+				.anyMatch(code -> "string".equals(code.path("type").asText()))).isTrue();
 		JsonNode body = objectMapper.readTree(actual.getResponse().getContentAsString());
 		assertThat(body.has("type")).isTrue();
 		assertThat(body.has("title")).isTrue();
@@ -516,6 +578,25 @@ class GoogleAuthenticationOpenApiTest {
 		JsonNode body = objectMapper.readTree(actual.getResponse().getContentAsString());
 		assertThat(body.properties().stream().map(Map.Entry::getKey).toList())
 				.containsExactlyInAnyOrderElementsOf(expectedProperties);
+	}
+
+	private void assertValidationSchema(JsonNode document, String path) {
+		JsonNode schema = operation(document, path, "post").path("responses").path("400")
+				.path("content").path(MediaType.APPLICATION_PROBLEM_JSON_VALUE).path("schema");
+		java.util.List<JsonNode> parts = schemaParts(document, schema);
+		assertThat(parts.stream().anyMatch(part ->
+				"object".equals(part.path("properties").path("fieldErrors").path("type").asText()))).isTrue();
+		assertThat(parts.stream().anyMatch(part ->
+				"string".equals(part.path("properties").path("code").path("type").asText()))).isTrue();
+		assertThat(parts.stream().noneMatch(part -> part.path("properties").has("properties"))).isTrue();
+	}
+
+	private java.util.List<JsonNode> schemaParts(JsonNode document, JsonNode schema) {
+		JsonNode resolved = resolveSchema(document, schema);
+		java.util.List<JsonNode> parts = new java.util.ArrayList<>();
+		parts.add(resolved);
+		for (JsonNode part : resolved.path("allOf")) parts.addAll(schemaParts(document, part));
+		return parts;
 	}
 
 	private JsonNode operation(JsonNode document, String path, String method) {

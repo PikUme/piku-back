@@ -9,7 +9,6 @@ import com.pikume.back.user.auth.application.port.out.AuthenticationTokenPort;
 import com.pikume.back.user.auth.application.port.out.PasswordProtectionPort;
 import com.pikume.back.user.auth.application.port.out.RefreshSessionPort;
 import org.junit.jupiter.api.DisplayName;
-import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.Test;
 
 import java.util.Optional;
@@ -45,9 +44,8 @@ class UserLoginServiceTest {
 		assertThat(result.accessToken()).isEqualTo("access");
 		assertThat(result.userInfo().nickname()).isEqualTo("pikume");
 		assertThat(result.userInfo().onboardingRequired()).isFalse();
-		ArgumentCaptor<RefreshSessionPort.RefreshSession> sessionCaptor = ArgumentCaptor.forClass(RefreshSessionPort.RefreshSession.class);
-		then(sessions).should().storeSession(sessionCaptor.capture());
-		assertThat(sessionCaptor.getValue().key()).isEqualTo("user-1-device-1");
+		then(sessions).should().storeSession(
+				new RefreshSessionPort.RefreshSession("user-1-device-1", "refresh", "user-1"));
 		then(tokens).should().generateAccessToken("user-1");
 		then(tokens).should().generateRefreshToken();
 	}
@@ -80,9 +78,8 @@ class UserLoginServiceTest {
 
 		service.login(new LoginCommand("user@example.com", "raw", null));
 
-		ArgumentCaptor<RefreshSessionPort.RefreshSession> sessionCaptor = ArgumentCaptor.forClass(RefreshSessionPort.RefreshSession.class);
-		then(sessions).should().storeSession(sessionCaptor.capture());
-		assertThat(sessionCaptor.getValue().key()).isEqualTo("user-1-null");
+		then(sessions).should().storeSession(
+				new RefreshSessionPort.RefreshSession("user-1-null", "refresh", "user-1"));
 	}
 
 	@Test

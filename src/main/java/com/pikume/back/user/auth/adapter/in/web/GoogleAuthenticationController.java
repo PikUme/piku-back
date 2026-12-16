@@ -5,6 +5,7 @@ import com.pikume.back.user.auth.adapter.in.web.dto.request.GoogleAuthentication
 import com.pikume.back.user.auth.adapter.in.web.dto.request.GoogleAuthenticationProofRequest;
 import com.pikume.back.user.auth.adapter.in.web.dto.response.GoogleAuthenticationAttemptResponse;
 import com.pikume.back.user.auth.adapter.in.web.dto.response.GoogleAuthenticationProofResponse;
+import com.pikume.back.global.error.ValidationProblemDetail;
 import com.pikume.back.user.auth.application.exception.GoogleAuthException;
 import com.pikume.back.user.auth.application.port.in.CancelGoogleAuthenticationAttemptUseCase;
 import com.pikume.back.user.auth.application.port.in.ExchangeGoogleAuthenticationProofUseCase;
@@ -15,6 +16,7 @@ import com.pikume.back.user.auth.domain.google.GoogleAuthenticationPurpose;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.headers.Header;
 import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.ExampleObject;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
@@ -30,6 +32,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -56,7 +59,11 @@ public class GoogleAuthenticationController {
 							schema = @Schema(implementation = GoogleAuthenticationAttemptResponse.class))),
 			@ApiResponse(responseCode = "400", description = "잘못된 요청",
 					content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
-							schema = @Schema(implementation = GoogleAuthProblemDetailSchema.class))),
+							schema = @Schema(allOf = {ValidationProblemDetail.class, GoogleAuthProblemDetailSchema.class}))),
+			@ApiResponse(responseCode = "409", description = "인증 시도 상태 충돌 (GOOGLE_AUTH_STATE_CONFLICT)",
+					content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
+							schema = @Schema(implementation = GoogleAuthProblemDetailSchema.class),
+							examples = @ExampleObject(name = "googleAuthStateConflict", value = "{\"type\":\"https://api.pikume.com/problems/google/state-conflict\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"Google 인증 시도를 계속할 수 없습니다. 다시 시작해 주세요.\",\"instance\":\"/api/auth/google/attempts\",\"code\":\"GOOGLE_AUTH_STATE_CONFLICT\"}"))),
 	})
 	@PostMapping("/attempts")
 	public ResponseEntity<GoogleAuthenticationAttemptResponse> startLogin(
@@ -76,6 +83,15 @@ public class GoogleAuthenticationController {
 				GoogleAuthenticationAttemptResponse.from(result));
 	}
 
+	@Operation(hidden = true)
+	@RequestMapping(value = "/callback", method = RequestMethod.HEAD)
+	public ResponseEntity<Void> callbackHead() {
+		return ResponseEntity.ok()
+				.cacheControl(CacheControl.noStore())
+				.header("Referrer-Policy", "no-referrer")
+				.build();
+	}
+
 	@Operation(summary = "Google 인증 callback", description = "검증한 Google 인증 결과를 허용된 앱 callback으로 전달합니다.")
 	@ApiResponses({
 			@ApiResponse(responseCode = "302", description = "앱 callback으로 이동",
@@ -88,9 +104,6 @@ public class GoogleAuthenticationController {
 							@Content(mediaType = MediaType.TEXT_HTML_VALUE,
 									schema = @Schema(type = "string", description = "고정된 인증 재시작 안내 HTML"))
 					}),
-			@ApiResponse(responseCode = "409", description = "인증 시도 상태 충돌 (GOOGLE_AUTH_STATE_CONFLICT)",
-					content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
-							schema = @Schema(implementation = GoogleAuthProblemDetailSchema.class))),
 	})
 	@GetMapping("/callback")
 	public ResponseEntity<Void> callback(
@@ -112,11 +125,8 @@ public class GoogleAuthenticationController {
 							schema = @Schema(implementation = GoogleAuthenticationProofResponse.class))),
 			@ApiResponse(responseCode = "400", description = "잘못된 요청",
 					content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
-							schema = @Schema(implementation = GoogleAuthProblemDetailSchema.class))),
+							schema = @Schema(allOf = {ValidationProblemDetail.class, GoogleAuthProblemDetailSchema.class}))),
 			@ApiResponse(responseCode = "401", description = "인증 증거가 유효하지 않음",
-					content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
-							schema = @Schema(implementation = GoogleAuthProblemDetailSchema.class))),
-			@ApiResponse(responseCode = "409", description = "인증 시도 상태 충돌 (GOOGLE_AUTH_STATE_CONFLICT)",
 					content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
 							schema = @Schema(implementation = GoogleAuthProblemDetailSchema.class))),
 	})
@@ -135,13 +145,14 @@ public class GoogleAuthenticationController {
 			@ApiResponse(responseCode = "204", description = "인증 시도 취소"),
 			@ApiResponse(responseCode = "400", description = "잘못된 취소 요청",
 					content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
-							schema = @Schema(implementation = GoogleAuthProblemDetailSchema.class))),
+							schema = @Schema(allOf = {ValidationProblemDetail.class, GoogleAuthProblemDetailSchema.class}))),
 			@ApiResponse(responseCode = "401", description = "취소 verifier가 유효하지 않음",
 					content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
 							schema = @Schema(implementation = GoogleAuthProblemDetailSchema.class))),
 			@ApiResponse(responseCode = "409", description = "인증 시도 상태 충돌 (GOOGLE_AUTH_STATE_CONFLICT)",
 					content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
-							schema = @Schema(implementation = GoogleAuthProblemDetailSchema.class))),
+							schema = @Schema(implementation = GoogleAuthProblemDetailSchema.class),
+							examples = @ExampleObject(name = "googleAuthStateConflict", value = "{\"type\":\"https://api.pikume.com/problems/google/state-conflict\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"Google 인증 시도를 계속할 수 없습니다. 다시 시작해 주세요.\",\"instance\":\"/api/auth/google/attempts/00000000-0000-0000-0000-000000000001/cancel\",\"code\":\"GOOGLE_AUTH_STATE_CONFLICT\"}"))),
 	})
 	@PostMapping("/attempts/{attemptId}/cancel")
 	public ResponseEntity<Void> cancel(

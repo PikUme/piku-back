@@ -40,6 +40,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -51,12 +52,14 @@ class GoogleRedisAvailabilityHttpTest {
 			+ "\"codeChallenge\":\"" + "A".repeat(43) + "\",\"state\":\"state\"}";
 
 	@Test
-	@DisplayName("wrapped Redis loading, busy and read-only states map to Google unavailable")
+	@DisplayName("wrapped Redis availability failures map to Google unavailable")
 	void mapsKnownRedisServerStatesToUnavailable() throws Exception {
 		List<RedisCommandExecutionException> failures = List.of(
 				new RedisLoadingException("Redis is loading"),
 				new RedisBusyException("Redis is busy"),
-				new RedisReadOnlyException("Replica is read-only"));
+				new RedisReadOnlyException("Replica is read-only"),
+				new RedisCommandExecutionException("OOM command not allowed when used memory exceeds maxmemory"),
+				new RedisCommandExecutionException("MISCONF Redis is configured to save RDB snapshots"));
 
 		for (RedisCommandExecutionException failure : failures) {
 			StringRedisTemplate redis = redisThrowing(failure);
@@ -66,6 +69,9 @@ class GoogleRedisAvailabilityHttpTest {
 						.contentType(MediaType.APPLICATION_JSON)
 						.content(ATTEMPT_BODY))
 				.andExpect(status().isServiceUnavailable())
+				.andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+				.andExpect(jsonPath("$.title").value("Service Unavailable"))
+				.andExpect(jsonPath("$.instance").value("/api/auth/google/attempts"))
 				.andExpect(jsonPath("$.type").value("https://api.pikume.com/problems/google/unavailable"))
 				.andExpect(jsonPath("$.status").value(503))
 				.andExpect(jsonPath("$.code").value("GOOGLE_UNAVAILABLE"))
@@ -80,20 +86,29 @@ class GoogleRedisAvailabilityHttpTest {
 	@Test
 	@DisplayName("ordinary Redis command errors retain the existing internal server error")
 	void keepsOrdinaryRedisCommandFailureAsInternalServerError() throws Exception {
-		RedisCommandExecutionException failure = new RedisCommandExecutionException("ERR script error");
-		StringRedisTemplate redis = redisThrowing(failure);
-		MockMvc mockMvc = fallbackMvc(controller(redis));
+		List<String> messages = List.of(
+				"ERR script error",
+				"ERR script failed with OOM or MISCONF",
+				"OOMISH command failed",
+				"MISCONFIRM command failed");
+		for (String message : messages) {
+			RedisCommandExecutionException failure = new RedisCommandExecutionException(message);
+			StringRedisTemplate redis = redisThrowing(failure);
+			MockMvc mockMvc = fallbackMvc(controller(redis));
 
-		MvcResult result = mockMvc.perform(post("/api/auth/google/attempts")
-					.contentType(MediaType.APPLICATION_JSON)
-					.content(ATTEMPT_BODY))
-			.andExpect(status().isInternalServerError())
-			.andExpect(jsonPath("$.type").value("https://api.pikume.com/problems/common/internal-server-error"))
-			.andExpect(jsonPath("$.status").value(500))
-			.andExpect(jsonPath("$.code").doesNotExist())
-			.andReturn();
-		assertThat(result.getResolvedException()).isInstanceOf(RedisSystemException.class).hasCause(failure);
-		verify(redis).execute(any(RedisScript.class), anyList(), any(Object[].class));
+			MvcResult result = mockMvc.perform(post("/api/auth/google/attempts")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(ATTEMPT_BODY))
+				.andExpect(status().isInternalServerError())
+				.andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+				.andExpect(jsonPath("$.type").value("https://api.pikume.com/problems/common/internal-server-error"))
+				.andExpect(jsonPath("$.status").value(500))
+				.andExpect(jsonPath("$.code").doesNotExist())
+				.andExpect(header().doesNotExist("Retry-After"))
+				.andReturn();
+			assertThat(result.getResolvedException()).isInstanceOf(RedisSystemException.class).hasCause(failure);
+			verify(redis).execute(any(RedisScript.class), anyList(), any(Object[].class));
+		}
 	}
 
 	private static StringRedisTemplate redisThrowing(RedisCommandExecutionException commandFailure) {

@@ -16,6 +16,8 @@ import com.pikume.back.user.application.dto.UserIdentityView;
 import com.pikume.back.user.application.port.in.QueryUserIdentityUseCase;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -100,9 +102,10 @@ class AuthSessionSecurityIntegrationTest {
 				.andExpect(jsonPath("$.status").value(400));
 	}
 
-	@Test
-	@DisplayName("GET /api/auth/me는 유효한 Bearer 토큰의 사용자 정보를 반환한다")
-	void getCurrentUserReturnsUserForBearerTokenSubjectUserId() throws Exception {
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	@DisplayName("GET /api/auth/me는 가입 상태와 관계없이 유효한 Bearer 토큰의 사용자 정보를 반환한다")
+	void getCurrentUserReturnsUserForBearerTokenSubjectUserId(boolean onboardingRequired) throws Exception {
 		String userId = "session-user-id";
 		UserIdentityView user = new UserIdentityView(
 				userId,
@@ -112,7 +115,7 @@ class AuthSessionSecurityIntegrationTest {
 						"public/characters/fixed/base_image_1.webp",
 						false,
 						true),
-				false);
+				onboardingRequired);
 		given(queryUserIdentityUseCase.queryUserIdentityById(userId)).willReturn(Optional.of(user));
 		String accessToken = jwtProvider.generateAccessToken(userId);
 
@@ -122,10 +125,22 @@ class AuthSessionSecurityIntegrationTest {
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.message").value("토큰 검증 성공"))
 				.andExpect(jsonPath("$.user.id").value(userId))
+				.andExpect(jsonPath("$.user.onboardingRequired").value(onboardingRequired))
 				.andExpect(jsonPath("$.user.email").doesNotExist())
 				.andExpect(jsonPath("$.user.nickname").value(user.nickname()))
 				.andExpect(jsonPath("$.user.avatarUrl")
 						.value("http://localhost:9000/piku/public/characters/fixed/base_image_1.webp"));
+
+		if (onboardingRequired) {
+			mockMvc.perform(get("/api/diary")
+							.header(HttpHeaders.AUTHORIZATION, AuthWebConstants.BEARER_PREFIX + accessToken)
+							.accept(MediaType.APPLICATION_JSON))
+					.andExpect(status().isConflict())
+					.andExpect(jsonPath("$.type").value(SecurityProblemType.ONBOARDING_REQUIRED.type().toString()))
+					.andExpect(jsonPath("$.status").value(409))
+					.andExpect(jsonPath("$.code").value("ONBOARDING_REQUIRED"))
+					.andExpect(jsonPath("$.instance").value("/api/diary"));
+		}
 	}
 
 	@Test

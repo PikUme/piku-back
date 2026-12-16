@@ -18,4 +18,9 @@ public record GoogleAuthenticationMethodsResponse(
 				result.serviceEmail(), result.hasPassword(), result.googleLinked(),
 				result.googleEmail(), result.googleLinkVersion());
 	}
+
+	@Override
+	public String toString() {
+		return "GoogleAuthenticationMethodsResponse[redacted]";
+	}
 }

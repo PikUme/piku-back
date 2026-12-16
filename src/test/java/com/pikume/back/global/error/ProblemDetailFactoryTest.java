@@ -54,6 +54,21 @@ class ProblemDetailFactoryTest {
 	}
 
 	@Test
+	@DisplayName("모듈 문제 유형을 공용 검증 응답에 유지한다")
+	void createsValidationForSpecifiedProblemType() {
+		ValidationProblemDetail problem = problemDetailFactory.validation(
+				CommonProblemType.RESOURCE_NOT_FOUND, "요청 값 오류", "/api/test", Map.of("id", "invalid"));
+
+		assertThat(problem.getType()).isEqualTo(CommonProblemType.RESOURCE_NOT_FOUND.type());
+		assertThat(problem.getStatus()).isEqualTo(404);
+		assertThat(problem.getTitle()).isEqualTo("Not Found");
+		assertThat(problem.getDetail()).isEqualTo("요청 값 오류");
+		assertThat(problem.getInstance()).isEqualTo(URI.create("/api/test"));
+		assertThat(problem.getFieldErrors()).containsEntry("id", "invalid");
+		assertThat(problem.getProperties()).isNullOrEmpty();
+	}
+
+	@Test
 	@DisplayName("OpenAPI 3.0은 검증 오류를 flat fieldErrors로 문서화한다")
 	void validationSchemaHasNoPropertiesWrapperAndKeepsRelativeInstanceFormat() {
 		Schema<?> schema = ModelConverters.getInstance(false).read(ValidationProblemDetail.class)

@@ -9,6 +9,7 @@ import com.pikume.back.user.auth.domain.google.GoogleAuthenticationAttempt;
 import com.pikume.back.user.auth.domain.google.GoogleAuthenticationClient;
 import com.pikume.back.user.auth.domain.google.GoogleAuthenticationPurpose;
 import io.lettuce.core.RedisBusyException;
+import io.lettuce.core.RedisCommandExecutionException;
 import io.lettuce.core.RedisLoadingException;
 import io.lettuce.core.RedisReadOnlyException;
 import org.springframework.dao.DataAccessException;
@@ -53,7 +54,8 @@ public class RedisGoogleAuthenticationStoreAdapter implements GoogleAuthenticati
 			return 1
 			""");
 	private static final DefaultRedisScript<List> CLAIM_CALLBACK = listScript("""
-			if redis.call('GET', KEYS[1]) ~= ARGV[1]
+			if redis.call('PTTL', KEYS[1]) <= 0 or redis.call('PTTL', KEYS[2]) <= 0
+				or redis.call('GET', KEYS[1]) ~= ARGV[1]
 				or redis.call('HGET', KEYS[2], 'attemptId') ~= ARGV[1]
 				or redis.call('HGET', KEYS[2], 'status') ~= 'PENDING' then
 				return {}
@@ -65,7 +67,8 @@ public class RedisGoogleAuthenticationStoreAdapter implements GoogleAuthenticati
 			local time = redis.call('TIME')
 			local now = time[1] * 1000 + math.floor(time[2] / 1000)
 			if tonumber(ARGV[5]) <= now or redis.call('EXISTS', KEYS[2]) == 1 then return 0 end
-			if redis.call('HGET', KEYS[1], 'attemptId') ~= ARGV[1]
+			if redis.call('PTTL', KEYS[1]) <= 0
+				or redis.call('HGET', KEYS[1], 'attemptId') ~= ARGV[1]
 				or redis.call('HGET', KEYS[1], 'status') ~= 'PROCESSING' then
 				return 0
 			end
@@ -120,6 +123,7 @@ public class RedisGoogleAuthenticationStoreAdapter implements GoogleAuthenticati
 			local time = redis.call('TIME')
 			local now = time[1] * 1000 + math.floor(time[2] / 1000)
 			if tonumber(ARGV[6]) <= now or redis.call('EXISTS', KEYS[2]) == 1 then return {} end
+			if redis.call('PTTL', KEYS[1]) <= 0 then return {} end
 			local attemptId = redis.call('HGET', KEYS[1], 'attemptId')
 			local purpose = redis.call('HGET', KEYS[1], 'purpose')
 			local userId = redis.call('HGET', KEYS[1], 'userId') or ''
@@ -145,7 +149,8 @@ public class RedisGoogleAuthenticationStoreAdapter implements GoogleAuthenticati
 			return redis.call('HGETALL', KEYS[2])
 			""");
 	private static final DefaultRedisScript<List> LOAD_PROOF = listScript("""
-			if redis.call('HGET', KEYS[1], 'purpose') ~= ARGV[1]
+			if redis.call('PTTL', KEYS[1]) <= 0
+				or redis.call('HGET', KEYS[1], 'purpose') ~= ARGV[1]
 				or redis.call('HGET', KEYS[1], 'client') ~= ARGV[2]
 				or (redis.call('HGET', KEYS[1], 'userId') or '') ~= ARGV[3] then
 				return {}
@@ -153,7 +158,8 @@ public class RedisGoogleAuthenticationStoreAdapter implements GoogleAuthenticati
 			return redis.call('HGETALL', KEYS[1])
 			""");
 	private static final DefaultRedisScript<List> CONSUME_PROOF = listScript("""
-			if redis.call('HGET', KEYS[1], 'purpose') ~= ARGV[1]
+			if redis.call('PTTL', KEYS[1]) <= 0
+				or redis.call('HGET', KEYS[1], 'purpose') ~= ARGV[1]
 				or redis.call('HGET', KEYS[1], 'client') ~= ARGV[2]
 				or (redis.call('HGET', KEYS[1], 'userId') or '') ~= ARGV[3] then
 				return {}
@@ -323,6 +329,11 @@ public class RedisGoogleAuthenticationStoreAdapter implements GoogleAuthenticati
 
 	private boolean isAvailabilityFailure(Throwable failure) {
 		for (Throwable current = failure; current != null; current = current.getCause()) {
+			if (current instanceof RedisCommandExecutionException commandFailure) {
+				String message = commandFailure.getMessage();
+				if (message != null && (message.equals("OOM") || message.startsWith("OOM ")
+						|| message.equals("MISCONF") || message.startsWith("MISCONF "))) return true;
+			}
 			if (current instanceof DataAccessResourceFailureException
 					|| current instanceof TransientDataAccessException
 					|| current instanceof RecoverableDataAccessException

@@ -10,6 +10,9 @@ import com.pikume.back.security.adapter.in.web.AuthWebConstants;
 import com.pikume.back.security.adapter.out.persistence.RefreshTokenJpaRepository;
 import com.pikume.back.testsupport.FixedCharacterCatalogIsolationConfiguration;
 import com.pikume.back.user.adapter.out.persistence.UserJpaRepository;
+import com.pikume.back.user.auth.application.exception.GoogleOidcAuthorizationCodeRejectedException;
+import com.pikume.back.user.auth.application.exception.GoogleOidcProviderUnavailableException;
+import com.pikume.back.user.auth.application.exception.InvalidGoogleOidcIdentityException;
 import com.pikume.back.user.auth.application.port.out.PasswordProtectionPort;
 import com.pikume.back.user.auth.application.model.GoogleOidcIdentity;
 import com.pikume.back.user.auth.application.port.out.GoogleOidcAuthenticationPort;
@@ -17,6 +20,8 @@ import com.pikume.back.user.domain.User;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -48,6 +53,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -172,9 +178,18 @@ class GoogleAuthenticationEnabledHttpIntegrationTest {
 		assertThat(oidcState).isNotBlank();
 		assertThat(redis.keys("google-auth:{auth}:*")).isNotEmpty();
 
-		HttpResponse<String> callback = get("/api/auth/google/callback?state="
+		String callbackPath = "/api/auth/google/callback?state="
 				+ URLEncoder.encode(oidcState, StandardCharsets.UTF_8)
-				+ "&code=" + URLEncoder.encode(PROVIDER_CODE, StandardCharsets.UTF_8));
+				+ "&code=" + URLEncoder.encode(PROVIDER_CODE, StandardCharsets.UTF_8);
+		HttpResponse<String> head = http.send(
+				HttpRequest.newBuilder(uri(callbackPath)).method("HEAD", HttpRequest.BodyPublishers.noBody()).build(),
+				HttpResponse.BodyHandlers.ofString());
+		assertThat(head.statusCode()).isEqualTo(HttpStatus.OK.value());
+		assertThat(head.body()).isEmpty();
+		assertThat(head.headers().firstValue(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+		assertThat(head.headers().firstValue(HttpHeaders.LOCATION)).isEmpty();
+
+		HttpResponse<String> callback = get(callbackPath);
 		assertThat(callback.statusCode()).isEqualTo(HttpStatus.FOUND.value());
 		String location = callback.headers().firstValue(HttpHeaders.LOCATION).orElseThrow();
 		assertThat(location).startsWith("https://example.test/auth/google/callback?")
@@ -220,6 +235,46 @@ class GoogleAuthenticationEnabledHttpIntegrationTest {
 
 		verify(oidc).createAuthorizationUrl(anyString(), anyString(), anyString());
 		verify(oidc).exchangeAuthorizationCode(eq(PROVIDER_CODE), anyString(), anyString());
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("oidcFailures")
+	@DisplayName("OIDC 실패는 안전한 앱 오류로 이동하고 같은 상태를 재사용할 수 없다")
+	void terminatesCallbackAfterOidcFailure(RuntimeException failure) throws Exception {
+		given(oidc.exchangeAuthorizationCode(eq(PROVIDER_CODE), anyString(), anyString()))
+				.willThrow(failure);
+		HttpResponse<String> started = post("/api/auth/google/attempts", Map.of(
+				"purpose", "LOGIN", "client", "WEB", "codeChallenge", s256Challenge(CLIENT_VERIFIER),
+				"state", CLIENT_STATE));
+		assertThat(started.statusCode()).isEqualTo(HttpStatus.OK.value());
+		JsonNode startBody = objectMapper.readTree(started.body());
+		String attemptId = startBody.path("attemptId").asText();
+		String oidcState = query(URI.create(startBody.path("authorizationUrl").asText())).get("state");
+		assertThat(attemptId).isNotBlank();
+		assertThat(oidcState).isNotBlank();
+
+		String callbackPath = "/api/auth/google/callback?state="
+				+ URLEncoder.encode(oidcState, StandardCharsets.UTF_8)
+				+ "&code=" + URLEncoder.encode(PROVIDER_CODE, StandardCharsets.UTF_8);
+		HttpResponse<String> callback = get(callbackPath);
+		assertThat(callback.statusCode()).isEqualTo(HttpStatus.FOUND.value());
+		String location = callback.headers().firstValue(HttpHeaders.LOCATION).orElseThrow();
+		assertThat(location).startsWith("https://example.test/auth/google/callback?")
+				.doesNotContain(PROVIDER_CODE, GOOGLE_EMAIL, oidcState);
+		assertThat(query(URI.create(location))).containsExactlyInAnyOrderEntriesOf(Map.of(
+				"outcome", "ERROR", "attemptId", attemptId, "state", CLIENT_STATE,
+				"errorCode", "GOOGLE_UNAVAILABLE"));
+
+		HttpResponse<String> replay = get(callbackPath);
+		assertThat(replay.statusCode()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+		assertThat(replay.headers().firstValue(HttpHeaders.LOCATION)).isEmpty();
+		assertThat(objectMapper.readTree(replay.body()).path("code").asText()).isEqualTo("GOOGLE_INVALID_REQUEST");
+		verify(oidc).exchangeAuthorizationCode(eq(PROVIDER_CODE), anyString(), anyString());
+	}
+
+	private static Stream<RuntimeException> oidcFailures() {
+		return Stream.of(new GoogleOidcAuthorizationCodeRejectedException(),
+				new InvalidGoogleOidcIdentityException(), new GoogleOidcProviderUnavailableException());
 	}
 
 	@Test
