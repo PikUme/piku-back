@@ -1,6 +1,7 @@
 package com.pikume.back.global.exception;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
@@ -60,7 +61,7 @@ public class ProblemDetailFallbackExceptionResolver extends AbstractHandlerExcep
 		response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE + ";charset=" + StandardCharsets.UTF_8.name());
 		try {
 			objectMapper.writeValue(response.getWriter(), problemDetail);
-		} catch (IOException writeFailure) {
+		} catch (IOException | JacksonException writeFailure) {
 			log.error("event=problem_details_write outcome=failed exception={}",
 					writeFailure.getClass().getSimpleName());
 			return null;

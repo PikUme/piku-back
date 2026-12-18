@@ -25,9 +25,9 @@ import static org.mockito.Mockito.never;
 class RedisAdminSessionCacheAdapterTest {
 
 	@Mock
-	private RedisTemplate<String, Object> redisTemplate;
+	private RedisTemplate<String, AdminSessionCacheEntry> redisTemplate;
 	@Mock
-	private ValueOperations<String, Object> valueOperations;
+	private ValueOperations<String, AdminSessionCacheEntry> valueOperations;
 
 	@Test
 	@DisplayName("관리자 세션 전용 네임스페이스에서 캐시를 읽는다")

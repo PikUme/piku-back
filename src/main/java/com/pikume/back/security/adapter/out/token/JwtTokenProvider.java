@@ -10,7 +10,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.stereotype.Component;
 
-import java.security.Key;
+import javax.crypto.SecretKey;
 import java.util.Date;
 import java.util.List;
 
@@ -24,16 +24,15 @@ public class JwtTokenProvider {
 	public String generateAccessToken(String userId) {
 		log.debug("event=access_token_generation_requested");
 
-		Claims claims = Jwts.claims().setSubject(userId);
 		Date now = new Date();
 		Date expiry = new Date(now.getTime() + UserTokenSettings.ACCESS_TOKEN_EXPIRATION_MILLIS);
-		claims.put("roles", List.of("ROLE_USER"));
 
 		log.debug("event=access_token_generated expiresAt={}", expiry);
 		return Jwts.builder()
-				.setClaims(claims)
-				.setIssuedAt(now)
-				.setExpiration(expiry)
+				.subject(userId)
+				.claim("roles", List.of("ROLE_USER"))
+				.issuedAt(now)
+				.expiration(expiry)
 				.signWith(signingKey())
 				.compact();
 	}
@@ -46,7 +45,7 @@ public class JwtTokenProvider {
 
 		log.debug("event=refresh_token_generated expiresAt={}", expiry);
 		return Jwts.builder()
-				.setExpiration(expiry)
+				.expiration(expiry)
 				.signWith(signingKey())
 				.compact();
 	}
@@ -84,14 +83,14 @@ public class JwtTokenProvider {
 	}
 
 	private Claims parseClaims(String token) {
-		return Jwts.parserBuilder()
-				.setSigningKey(signingKey())
+		return Jwts.parser()
+				.verifyWith(signingKey())
 				.build()
-				.parseClaimsJws(token)
-				.getBody();
+				.parseSignedClaims(token)
+				.getPayload();
 	}
 
-	private Key signingKey() {
+	private SecretKey signingKey() {
 		return Keys.hmacShaKeyFor(secretKey.getBytes());
 	}
 }

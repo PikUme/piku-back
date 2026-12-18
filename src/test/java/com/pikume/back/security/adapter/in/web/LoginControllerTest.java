@@ -14,7 +14,7 @@ import org.springframework.security.web.method.annotation.AuthenticationPrincipa
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import com.pikume.back.security.principal.UserPrincipal;
 import com.pikume.back.global.dto.MessageResponse;
 import com.pikume.back.global.error.CommonProblemType;
@@ -209,7 +209,7 @@ class LoginControllerTest {
 				request);
 
 		assertThat(response.getStatusCode().value()).isEqualTo(200);
-		assertThat(response.getHeaders().containsKey("Set-Cookie")).isTrue();
+		assertThat(response.getHeaders().getFirst("Set-Cookie")).isNotNull();
 		assertThat(response.getBody()).isEqualTo(new MessageResponse("로그아웃 완료"));
 		then(logoutUseCase).should().logout("user1", "ios");
 	}

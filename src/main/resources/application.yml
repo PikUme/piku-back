@@ -1,4 +1,10 @@
 spring:
+  jackson:
+    mapper:
+      sort-properties-alphabetically: false
+    deserialization:
+      fail-on-null-for-primitives: false
+      fail-on-trailing-tokens: false
   application:
     name: piku-back
   profiles:

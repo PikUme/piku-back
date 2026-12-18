@@ -3,9 +3,7 @@ package com.pikume.back.global.adapter.in.web.pagination;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.MapperFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
 import com.pikume.back.global.pagination.PageQuery;
 import com.pikume.back.global.pagination.PageResult;
 import com.pikume.back.global.pagination.SortQuery;
@@ -17,20 +15,19 @@ import com.pikume.back.social.application.service.FriendQueryService;
 import com.pikume.back.user.application.dto.UserAvatarReference;
 import com.pikume.back.user.application.dto.UserSearchResult;
 import com.pikume.back.user.application.service.UserSearchService;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.web.config.EnableSpringDataWebSupport.PageSerializationMode;
-import org.springframework.data.web.config.SpringDataJacksonConfiguration.PageModule;
+import org.springframework.data.web.config.SpringDataJackson3Configuration.PageModule;
 import org.springframework.data.web.config.SpringDataWebSettings;
-import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -75,22 +72,18 @@ class OffsetPageMvcIntegrationTest {
 	@MockitoBean
 	private UserSearchService searchUserUseCase;
 
-	private MappingJackson2HttpMessageConverter jsonConverter;
-	private ObjectMapper originalObjectMapper;
+	private JacksonJsonHttpMessageConverter originalJsonConverter;
+	private int converterIndex;
 
 	@BeforeEach
 	void setUp() {
-		jsonConverter = handlerAdapter.getMessageConverters().stream()
-				.filter(MappingJackson2HttpMessageConverter.class::isInstance)
-				.map(MappingJackson2HttpMessageConverter.class::cast)
+		var converter = handlerAdapter.getMessageConverters().stream()
+				.filter(candidate -> candidate.canWrite(Object.class, org.springframework.http.MediaType.APPLICATION_JSON))
 				.findFirst()
 				.orElseThrow();
-		originalObjectMapper = jsonConverter.getObjectMapper();
-	}
-
-	@AfterEach
-	void restoreObjectMapper() {
-		jsonConverter.setObjectMapper(originalObjectMapper);
+		assertThat(converter).isInstanceOf(JacksonJsonHttpMessageConverter.class);
+		originalJsonConverter = (JacksonJsonHttpMessageConverter) converter;
+		converterIndex = handlerAdapter.getMessageConverters().indexOf(originalJsonConverter);
 	}
 
 	@Test
@@ -114,6 +107,8 @@ class OffsetPageMvcIntegrationTest {
 		assertThat(json.at("/content/0/userId").isNull()).isTrue();
 		assertThat(json.at("/content/0/nickname").isNull()).isTrue();
 		assertThat(json.at("/content/0/avatar").isNull()).isTrue();
+		assertThat(json.at("/content/0/createdAt").asText()).isEqualTo("2026-09-07T10:30:00");
+		assertThat(json.at("/content/0/updatedAt").asText()).isEqualTo("2026-09-07T10:30:00");
 		assertThat(json.at("/content/0/content").asText()).isEqualTo("익명 댓글");
 		assertThat(json.at("/content/0/canReply").asBoolean()).isTrue();
 		assertThat(json.at("/content/0/canEdit").asBoolean()).isFalse();
@@ -247,13 +242,14 @@ class OffsetPageMvcIntegrationTest {
 
 	private JsonNode performWithFreshPageModule(org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder request)
 			throws Exception {
-		ObjectMapper mapper = originalObjectMapper.copy()
-				.disable(MapperFeature.IGNORE_DUPLICATE_MODULE_REGISTRATIONS)
-				.registerModule(new PageModule(new SpringDataWebSettings(PageSerializationMode.DIRECT)));
-		jsonConverter.setObjectMapper(mapper);
+		tools.jackson.databind.json.JsonMapper mapper = originalJsonConverter.getMapper().rebuild()
+				.addModule(new PageModule(new SpringDataWebSettings(PageSerializationMode.DIRECT)))
+				.build();
 		ListAppender<ILoggingEvent> appender = attachRootAppender();
 
 		try {
+			handlerAdapter.getMessageConverters().set(converterIndex,
+					new JacksonJsonHttpMessageConverter(mapper));
 			MvcResult result = mockMvc.perform(request)
 					.andExpect(status().isOk())
 					.andReturn();
@@ -263,6 +259,7 @@ class OffsetPageMvcIntegrationTest {
 			assertThat(warnings(appender)).isNotEmpty();
 			return mapper.readTree(result.getResponse().getContentAsString());
 		} finally {
+			handlerAdapter.getMessageConverters().set(converterIndex, originalJsonConverter);
 			detachRootAppender(appender);
 		}
 	}

@@ -16,12 +16,11 @@ public class RedisAdminSessionCacheAdapter implements AdminSessionCachePort {
 
 	private static final String KEY_PREFIX = "admin-session:";
 
-	private final RedisTemplate<String, Object> redisTemplate;
+	private final RedisTemplate<String, AdminSessionCacheEntry> redisTemplate;
 
 	@Override
 	public Optional<AdminSessionCacheEntry> findByTokenHash(String sessionTokenHash) {
-		Object cached = redisTemplate.opsForValue().get(key(sessionTokenHash));
-		return cached instanceof AdminSessionCacheEntry entry ? Optional.of(entry) : Optional.empty();
+		return Optional.ofNullable(redisTemplate.opsForValue().get(key(sessionTokenHash)));
 	}
 
 	@Override

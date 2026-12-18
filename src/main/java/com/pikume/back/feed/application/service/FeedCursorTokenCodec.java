@@ -1,13 +1,12 @@
 package com.pikume.back.feed.application.service;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import com.pikume.back.feed.application.dto.FeedCursor;
 import com.pikume.back.feed.application.exception.InvalidFeedCursorException;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 
@@ -22,7 +21,7 @@ public class FeedCursorTokenCodec {
 			String json = objectMapper.writeValueAsString(cursor);
 			return Base64.getUrlEncoder().withoutPadding()
 					.encodeToString(json.getBytes(StandardCharsets.UTF_8));
-		} catch (JsonProcessingException e) {
+		} catch (JacksonException e) {
 			throw new InvalidFeedCursorException();
 		}
 	}
@@ -35,7 +34,7 @@ public class FeedCursorTokenCodec {
 		try {
 			byte[] decoded = Base64.getUrlDecoder().decode(token);
 			return objectMapper.readValue(decoded, FeedCursor.class);
-		} catch (IllegalArgumentException | IOException e) {
+		} catch (IllegalArgumentException | JacksonException e) {
 			throw new InvalidFeedCursorException();
 		}
 	}
