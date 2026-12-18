@@ -1,13 +1,12 @@
 package com.pikume.back.diary.application.service;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import com.pikume.back.diary.application.dto.DiaryGalleryCursor;
 import com.pikume.back.diary.application.exception.InvalidDiaryGalleryCursorException;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 
@@ -22,7 +21,7 @@ public class DiaryGalleryCursorTokenCodec {
 			String json = objectMapper.writeValueAsString(cursor);
 			return Base64.getUrlEncoder().withoutPadding()
 					.encodeToString(json.getBytes(StandardCharsets.UTF_8));
-		} catch (JsonProcessingException e) {
+		} catch (JacksonException e) {
 			throw new InvalidDiaryGalleryCursorException();
 		}
 	}
@@ -37,7 +36,7 @@ public class DiaryGalleryCursorTokenCodec {
 			DiaryGalleryCursor cursor = objectMapper.readValue(decoded, DiaryGalleryCursor.class);
 			validate(cursor);
 			return cursor;
-		} catch (IllegalArgumentException | IOException e) {
+		} catch (IllegalArgumentException | JacksonException e) {
 			throw new InvalidDiaryGalleryCursorException();
 		}
 	}

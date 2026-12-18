@@ -1,7 +1,7 @@
 package com.pikume.back.global.adapter.in.web.pagination;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import com.pikume.back.global.pagination.PageResult;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -11,7 +11,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.web.config.EnableSpringDataWebSupport.PageSerializationMode;
-import org.springframework.data.web.config.SpringDataJacksonConfiguration.PageModule;
+import org.springframework.data.web.config.SpringDataJackson3Configuration.PageModule;
 import org.springframework.data.web.config.SpringDataWebSettings;
 
 import java.util.List;
@@ -161,8 +161,9 @@ class OffsetPageResponseMapperTest {
 	}
 
 	private ObjectMapper directPageObjectMapper() {
-		return new ObjectMapper().registerModule(
-				new PageModule(new SpringDataWebSettings(PageSerializationMode.DIRECT)));
+		return tools.jackson.databind.json.JsonMapper.builder()
+				.addModule(new PageModule(new SpringDataWebSettings(PageSerializationMode.DIRECT)))
+				.build();
 	}
 
 	private record TestItem(String name, String nullableValue) {

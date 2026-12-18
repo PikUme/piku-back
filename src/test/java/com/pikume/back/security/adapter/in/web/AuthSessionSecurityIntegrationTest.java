@@ -1,6 +1,6 @@
 package com.pikume.back.security.adapter.in.web;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import com.pikume.back.admin.adapter.out.persistence.AdminAccountJpaRepository;
 import com.pikume.back.admin.adapter.out.persistence.AdminSessionJpaRepository;
 import com.pikume.back.admin.domain.AdminAccount;
@@ -14,15 +14,20 @@ import com.pikume.back.testsupport.FixedCharacterCatalogIsolationConfiguration;
 import com.pikume.back.user.application.dto.UserAvatarReference;
 import com.pikume.back.user.application.dto.UserIdentityView;
 import com.pikume.back.user.application.port.in.QueryUserIdentityUseCase;
+import com.pikume.back.user.auth.application.port.out.AuthenticationTokenPort;
+import com.pikume.back.user.auth.application.port.out.RefreshSessionPort;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import jakarta.servlet.http.Cookie;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
@@ -37,6 +42,8 @@ import java.time.LocalDateTime;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -70,6 +77,15 @@ class AuthSessionSecurityIntegrationTest {
 
 	@MockitoBean
 	private QueryUserIdentityUseCase queryUserIdentityUseCase;
+
+	@MockitoBean
+	private AuthenticationTokenPort authenticationTokenPort;
+
+	@MockitoBean
+	private RefreshSessionPort refreshSessionPort;
+
+	@Autowired
+	private PasswordEncoder passwordEncoder;
 
 	@Autowired
 	private ObjectMapper objectMapper;
@@ -139,6 +155,39 @@ class AuthSessionSecurityIntegrationTest {
 				.andExpect(status().isUnauthorized())
 				.andExpect(jsonPath("$.type").value(SecurityProblemType.INVALID_CREDENTIALS.type().toString()))
 				.andExpect(jsonPath("$.detail").value("이메일 또는 비밀번호가 올바르지 않습니다."));
+	}
+
+	@ParameterizedTest(name = "{0}, null password: {1}")
+	@CsvSource({
+			"/api/auth/login, false",
+			"/api/auth/login, true",
+			"/api/mobile/auth/login, false",
+			"/api/mobile/auth/login, true"
+	})
+	@DisplayName("등록된 이메일의 비밀번호가 누락되거나 null이면 인증을 거부한다")
+	void rejectsMissingOrNullPassword(String path, boolean explicitNull) throws Exception {
+		String email = "registered@example.com";
+		UserIdentityView user = new UserIdentityView(
+				"registered-user", passwordEncoder.encode("valid-password"), "registered-user", null);
+		given(queryUserIdentityUseCase.queryUserIdentityByEmail(email)).willReturn(Optional.of(user));
+		String body = explicitNull
+				? "{\"email\":\"registered@example.com\",\"password\":null}"
+				: "{\"email\":\"registered@example.com\"}";
+
+		mockMvc.perform(post(path)
+						.contentType(MediaType.APPLICATION_JSON)
+						.accept(MediaType.APPLICATION_JSON)
+						.content(body))
+				.andExpect(status().isUnauthorized())
+				.andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
+						.contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+				.andExpect(jsonPath("$.type").value(SecurityProblemType.INVALID_CREDENTIALS.type().toString()))
+				.andExpect(jsonPath("$.status").value(401))
+				.andExpect(jsonPath("$.detail").value("이메일 또는 비밀번호가 올바르지 않습니다."))
+				.andExpect(jsonPath("$.instance").value(path));
+
+		verify(queryUserIdentityUseCase).queryUserIdentityByEmail(email);
+		verifyNoInteractions(authenticationTokenPort, refreshSessionPort);
 	}
 
 	@Test

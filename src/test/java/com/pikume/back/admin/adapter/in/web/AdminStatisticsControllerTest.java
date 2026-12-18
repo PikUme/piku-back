@@ -1,6 +1,5 @@
 package com.pikume.back.admin.adapter.in.web;
 
-import com.fasterxml.jackson.databind.SerializationFeature;
 import com.pikume.back.admin.adapter.in.web.problem.AdminExceptionHandler;
 import com.pikume.back.admin.application.port.in.AdminStatisticsUseCase;
 import com.pikume.back.admin.application.port.in.RecordAdminSecurityEventUseCase;
@@ -18,8 +17,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.core.MethodParameter;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.converter.StringHttpMessageConverter;
-import org.springframework.http.converter.json.Jackson2ObjectMapperBuilder;
-import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.bind.support.WebDataBinderFactory;
@@ -57,9 +55,7 @@ class AdminStatisticsControllerTest {
 							new ProblemDetailFactory(), mock(RecordAdminSecurityEventUseCase.class)))
 					.setMessageConverters(
 							new StringHttpMessageConverter(StandardCharsets.UTF_8),
-							new MappingJackson2HttpMessageConverter(Jackson2ObjectMapperBuilder.json()
-									.featuresToDisable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
-									.build()))
+							new JacksonJsonHttpMessageConverter(tools.jackson.databind.json.JsonMapper.builder().build()))
 					.setCustomArgumentResolvers(new AdminPrincipalResolver(new AdminPrincipal(
 							"admin-1",
 							AdminRole.OPERATOR.name(),

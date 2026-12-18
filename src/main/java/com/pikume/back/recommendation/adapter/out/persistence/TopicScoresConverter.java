@@ -1,8 +1,8 @@
 package com.pikume.back.recommendation.adapter.out.persistence;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import com.pikume.back.recommendation.domain.TopicScores;
 import jakarta.persistence.AttributeConverter;
 import jakarta.persistence.Converter;
@@ -24,7 +24,7 @@ public class TopicScoresConverter implements AttributeConverter<TopicScores, Str
 		Map<String, Double> values = attribute == null ? Map.of() : attribute.values();
 		try {
 			return OBJECT_MAPPER.writeValueAsString(values);
-		} catch (JsonProcessingException exception) {
+		} catch (JacksonException exception) {
 			log.warn("event=topic_scores_serialize_failed reason={}",
 					exception.getClass().getSimpleName());
 			return "{}";
@@ -38,7 +38,7 @@ public class TopicScoresConverter implements AttributeConverter<TopicScores, Str
 		}
 		try {
 			return TopicScores.from(OBJECT_MAPPER.readValue(databaseValue, MAP_TYPE));
-		} catch (JsonProcessingException exception) {
+		} catch (JacksonException exception) {
 			log.warn("event=topic_scores_deserialize_failed outcome=empty reason={}",
 					exception.getClass().getSimpleName());
 			return TopicScores.empty();
