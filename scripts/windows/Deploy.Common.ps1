@@ -30,8 +30,17 @@ function Get-FailureReason {
 
 function Invoke-Tool {
     param([string]$Tool, [string[]]$Arguments)
-    $output = & $Tool @Arguments 2>$null
-    if ($LASTEXITCODE -ne 0) { throw "$Tool failed" }
+    if ($Tool -eq 'docker' -and $Arguments.Count -ge 2 -and $Arguments[0] -eq 'image' -and $Arguments[1] -eq 'inspect') {
+        $streams = & $Tool @Arguments 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            if (($streams -join [char]10) -match 'no such image') { throw 'Image unavailable' }
+            throw 'docker failed'
+        }
+        $output = @($streams | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] })
+    } else {
+        $output = & $Tool @Arguments 2>$null
+        if ($LASTEXITCODE -ne 0) { throw "$Tool failed" }
+    }
     return ($output -join [char]10)
 }
 
@@ -96,9 +105,8 @@ function Assert-Image {
     $reference = Get-ImageReference $Manifest
     try { $image = @((Invoke-Tool docker @('image', 'inspect', $reference)) | ConvertFrom-Json -AsHashtable)[0] }
     catch {
-        try { $null = Invoke-Tool docker @('info', '--format', '{{.ServerVersion}}') }
-        catch { throw 'docker failed' }
-        throw 'Image unavailable'
+        if ($_.Exception.Message -eq 'Image unavailable') { throw 'Image unavailable' }
+        throw 'docker failed'
     }
     if (-not $image.Config.Labels -or $image.RepoDigests -cnotcontains $reference -or
         $image.Config.Labels['org.opencontainers.image.revision'] -cne $Manifest.commit -or

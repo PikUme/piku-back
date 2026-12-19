@@ -92,11 +92,16 @@ function Get-ReleaseManifest {
 }
 function Get-AppConfigHash {
     param([string]$Reference)
+    if ($script:sim.afterReady -and $script:sim.lookupFault -like 'record-*') { $script:sim.recordChecking = $true }
     if ($Reference -like '*old') { return 'old-hash' }
     return 'new-hash'
 }
 function Get-ServiceContainer {
     param([string]$Service, [switch]$IncludeStopped)
+    if ($script:sim.recordChecking -and $script:sim.lookupFault -eq 'record-container') {
+        $script:sim.lookupFault = $null; $script:sim.recordChecking = $false; $script:sim.afterReady = $false
+        throw 'docker failed'
+    }
     if ($script:sim.afterReady -and $script:sim.lookupFault -eq 'container') {
         $script:sim.lookupFault = $null; $script:sim.afterReady = $false
         throw 'docker failed'
@@ -107,6 +112,7 @@ function Get-ServiceContainer {
 }
 function Assert-App {
     param($Manifest, [switch]$Proxied)
+    if ($script:sim.recordChecking) { $null = Assert-Image $Manifest }
     if ($script:sim.previousProbeBroken -and $Manifest.version -eq '1.0.0') { throw 'Proxied API unavailable' }
     if ($script:sim.probeBroken -and $Manifest.version -eq '1.1.0') { throw 'Proxied API unavailable' }
     if (-not $script:sim.running -or $script:sim.live -ne $(if ($Manifest.version -eq '1.0.0') { 'old' } else { 'new' })) { throw 'App unavailable' }
@@ -120,7 +126,12 @@ function Get-SchemaHash {
     if ($script:sim.schemaDrift) { return 'b' * 64 }; return 'a' * 64 }
 function Wait-PendingReady { $script:sim.afterReady = $true; if ($script:sim.starting) { return 'starting' }; if ($script:sim.running) { return 'healthy' }; return 'stopped' }
 function Get-InfraIdentity { return 'db,redis,minio' }
-function Assert-Migrations { param($Manifest, [switch]$VerifiedBaseline) if ($script:sim.migrationBlocked -and $Manifest.version -eq '1.1.0') { throw 'Migration change' } }
+function Assert-Migrations { param($Manifest, [switch]$VerifiedBaseline)
+    if ($script:sim.recordChecking -and $script:sim.lookupFault -eq 'record-db') {
+        $script:sim.lookupFault = $null; $script:sim.recordChecking = $false; $script:sim.afterReady = $false
+        throw 'Database query unavailable'
+    }
+    if ($script:sim.migrationBlocked -and $Manifest.version -eq '1.1.0') { throw 'Migration change' } }
 function Assert-Ancestry { param($Previous, $Next) }
 function Get-LatestTag {
     param($Current, $Quarantined)
@@ -129,6 +140,10 @@ function Get-LatestTag {
 }
 function Assert-Image { param($Manifest)
     $kind = if ($Manifest.version -eq '1.0.0') { 'previous' } else { 'target' }
+    if ($script:sim.recordChecking -and $script:sim.lookupFault -eq ('record-image-' + $kind)) {
+        $script:sim.lookupFault = $null; $script:sim.recordChecking = $false; $script:sim.afterReady = $false
+        throw 'docker failed'
+    }
     if ($script:sim.afterReady -and $script:sim.lookupFault -eq $kind) {
         $script:sim.lookupFault = $null; $script:sim.afterReady = $false
         throw 'docker failed'
@@ -162,9 +177,9 @@ function Wait-App {
 $temp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 [void][IO.Directory]::CreateDirectory($temp)
 try {
-    foreach ($scenario in @('success', 'rollback', 'hold', 'migration', 'interrupted', 'transient', 'starting', 'pending-probe', 'previous-probe', 'missing-app', 'bad-label', 'bad-image', 'second-mismatch', 'previous-running', 'adopt-pending', 'lookup-container', 'lookup-target', 'lookup-previous', 'lookup-rollback-schema', 'pending-start-timeout', 'baseline-checksum', 'drift', 'rollback-drift')) {
+    foreach ($scenario in @('success', 'rollback', 'hold', 'migration', 'interrupted', 'transient', 'starting', 'pending-probe', 'previous-probe', 'missing-app', 'bad-label', 'bad-image', 'second-mismatch', 'previous-running', 'adopt-pending', 'lookup-container', 'lookup-target', 'lookup-previous', 'lookup-rollback-schema', 'lookup-record-container', 'lookup-record-image-target', 'lookup-record-image-previous', 'lookup-record-db', 'pending-start-timeout', 'baseline-checksum', 'drift', 'rollback-drift')) {
         $script:StateDirectory = Join-Path $temp $scenario
-        $script:sim = @{ live = 'old'; running = $true; healthBroken = $false; rollbackBroken = $false; migrationBlocked = $false; infraBroken = $false; schemaDrift = $false; driftOnFailure = $false; starting = $false; probeBroken = $false; previousProbeBroken = $false; missingApp = $false; badLabel = $false; badImage = $false; structuralBroken = $false; breakOnRecheck = $false; afterReady = $false; lookupFault = $null }
+        $script:sim = @{ live = 'old'; running = $true; healthBroken = $false; rollbackBroken = $false; migrationBlocked = $false; infraBroken = $false; schemaDrift = $false; driftOnFailure = $false; starting = $false; probeBroken = $false; previousProbeBroken = $false; missingApp = $false; badLabel = $false; badImage = $false; structuralBroken = $false; breakOnRecheck = $false; afterReady = $false; recordChecking = $false; lookupFault = $null }
         Assert-That ((Invoke-Deployment 'Initialize' 'v1.0.0' ('a' * 64)) -eq 0) 'Initialization failed'
         if ($scenario -in @('rollback', 'hold')) { $script:sim.healthBroken = $true }
         if ($scenario -eq 'hold') { $script:sim.rollbackBroken = $true }
@@ -172,12 +187,13 @@ try {
         if ($scenario -eq 'baseline-checksum') { $script:new.migrations[0].checksum = 999 }
         if ($scenario -eq 'drift') { $script:sim.schemaDrift = $true }
         if ($scenario -eq 'rollback-drift') { $script:sim.healthBroken = $true; $script:sim.driftOnFailure = $true }
-        if ($scenario -in @('interrupted', 'transient', 'starting', 'pending-probe', 'previous-probe', 'missing-app', 'bad-label', 'bad-image', 'second-mismatch', 'previous-running', 'adopt-pending', 'lookup-container', 'lookup-target', 'lookup-previous', 'lookup-rollback-schema', 'pending-start-timeout')) {
+        if ($scenario -in @('interrupted', 'transient', 'starting', 'pending-probe', 'previous-probe', 'missing-app', 'bad-label', 'bad-image', 'second-mismatch', 'previous-running', 'adopt-pending', 'lookup-container', 'lookup-target', 'lookup-previous', 'lookup-rollback-schema', 'lookup-record-container', 'lookup-record-image-target', 'lookup-record-image-previous', 'lookup-record-db', 'pending-start-timeout')) {
             $path = Join-Path $script:StateDirectory 'state.json'
             $s = Get-Content -Raw $path | ConvertFrom-Json -AsHashtable
             $s.pending = $script:new
             $s.pendingInfra = 'db,redis,minio'
             $s.pendingSince = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            if ($scenario -like 'lookup-record-*') { $s.pendingSince = [DateTimeOffset]::UtcNow.AddMinutes(-11).ToUnixTimeSeconds() }
             if ($scenario -eq 'pending-start-timeout') { $s.pendingSince = [DateTimeOffset]::UtcNow.AddMinutes(-11).ToUnixTimeSeconds() }
             Write-State $s
             $script:sim.running = $false
@@ -185,6 +201,7 @@ try {
                 $script:sim.live = 'new'; $script:sim.running = $true
                 $script:sim.lookupFault = $scenario.Substring(7)
                 if ($scenario -eq 'lookup-rollback-schema') { $script:sim.live = 'old'; $script:sim.running = $false }
+                if ($scenario -eq 'lookup-record-image-previous') { $script:sim.live = 'old' }
             }
             if ($scenario -in @('previous-running', 'adopt-pending')) { $script:sim.running = $true }
             if ($scenario -eq 'bad-label') { $script:sim.badLabel = $true }
@@ -220,7 +237,9 @@ try {
             { $_ -like 'lookup-*' } {
                 Assert-That ($result -eq 1 -and $state.pending -and -not $state.hold -and $state.quarantined.Count -eq 0) 'Transient lookup caused hold or quarantine'
                 $recovered = Invoke-Deployment 'Run' ''
-                if ($scenario -eq 'lookup-rollback-schema') {
+                if ($scenario -eq 'lookup-record-image-previous') {
+                    Assert-That ($recovered -eq 1 -and $script:sim.live -eq 'old') 'Previous lookup did not recover'
+                } elseif ($scenario -eq 'lookup-rollback-schema') {
                     Assert-That ($recovered -eq 1 -and $script:sim.live -eq 'old' -and $script:sim.running) 'Rollback lookup did not recover'
                 } else {
                     Assert-That ($recovered -eq 0 -and $script:sim.live -eq 'new') 'Transient lookup did not recover'

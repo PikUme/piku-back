@@ -1,3 +1,9 @@
+function Test-LookupUnavailable {
+    param([string]$Reason)
+    return $Reason -in @('docker failed', 'Database query unavailable',
+        'App verification timed out (docker failed)', 'App verification timed out (Database query unavailable)')
+}
+
 function Test-StructuralFailure {
     param([string]$Reason, [bool]$Expired)
     if ($Reason -in @('Schema fingerprint changed', 'Schema fingerprint unavailable', 'Unknown app configuration',
@@ -144,6 +150,10 @@ function Invoke-Deployment {
                 } catch {
                     $verificationReason = Get-FailureReason $_
                     $recoveryReason = $verificationReason
+                    if (Test-LookupUnavailable $verificationReason) {
+                        Write-Event 'deferred' $stage $target $verificationReason
+                        return 1
+                    }
                     if (Test-StructuralFailure $verificationReason $expired) { throw }
                     if (-not $isTarget) {
                         if ($expired) { throw 'Previous app verification timed out' }
@@ -158,6 +168,10 @@ function Invoke-Deployment {
                         $verified = $true
                     } catch {
                         $reason = Get-FailureReason $_
+                        if (Test-LookupUnavailable $reason) {
+                            Write-Event 'deferred' $stage $target $reason
+                            return 1
+                        }
                         try {
                             Assert-InfraIdentity $state.pendingInfra
                             Assert-Schema $state.schemaHash
