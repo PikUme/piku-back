@@ -2,6 +2,21 @@
 
 set -eu
 
+# Non-sensitive fixtures for rendering the production configuration only.
+export APP_IMAGE="example.invalid/piku-back@sha256:$(printf '%064d' 0)"
+export MYSQL_IMAGE=mysql:8.0 REDIS_IMAGE=redis:7 MINIO_IMAGE=minio/minio:fixture
+export MYSQL_VOLUME_NAME=fixture-mysql REDIS_VOLUME_NAME=fixture-redis
+export MINIO_DATA_DIR=/tmp/fixture-minio FIREBASE_CREDENTIALS_PATH=/tmp/fixture-firebase.json
+export PROD_DB_USERNAME=fixture PROD_DB_PASSWORD=fixture MYSQL_ROOT_PASSWORD=fixture
+export MINIO_ROOT_USER=fixture MINIO_ROOT_PASSWORD=fixture
+export STORAGE_ACCESS_KEY=fixture STORAGE_SECRET_KEY=fixture STORAGE_BUCKET=fixture
+export CLIENT_TO_S3_URL=https://storage.example.invalid JWT_KEY=fixture ADMIN_OTP_ENCRYPTION_KEY=fixture
+export ADMIN_ALLOWED_ORIGINS=https://admin.example.invalid ADMIN_SESSION_COOKIE_NAME=__Secure-a1
+export ADMIN_CSRF_COOKIE_NAME=__Secure-b2 ADMIN_CSRF_HEADER_NAME=X-c3 ADMIN_CSRF_COOKIE_DOMAIN=example.invalid
+export DISCORD_WEBHOOK_URL=https://discord.example.invalid/webhook
+export OUTBOUNDEMAIL_APIKEY=fixture MAIL_FROM_ADDRESS=fixture@example.invalid FEEDBACK_RECIPIENT=fixture@example.invalid
+export MYSQL_ROOT_PASSWORD=fixture
+
 REPOSITORY_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$REPOSITORY_ROOT"
 
@@ -109,7 +124,7 @@ validate_core() {
   printf 'services:\n  app:\n    env_file: !reset []\n' > "$env_file_reset"
 
   dev_files="-f docker-compose.dev.yml -f docker-compose.infra.yml -f $env_file_reset"
-  prod_files="-f docker-compose.prod.yml -f docker-compose.infra.yml -f $env_file_reset"
+  prod_files="-f docker-compose.prod.yml"
 
   # Word splitting is intentional so each Compose flag is passed separately.
   # shellcheck disable=SC2086
@@ -127,6 +142,38 @@ validate_core() {
   assert_db_port "dev default DB port" "" "9915" "db" $dev_files
   # shellcheck disable=SC2086
   assert_db_port "dev custom DB port" "13306" "13306" "db" $dev_files
+
+  # Development storage must remain independent of production storage.
+  # shellcheck disable=SC2086
+  compose_config --format=json $dev_files | python3 -c '
+import json
+import sys
+
+config = json.load(sys.stdin)
+services = config["services"]
+assert services["redis"]["volumes"][0]["source"] == "dev-redis-data"
+data = services["minio"]["volumes"][0]
+assert data["type"] == "bind" and data["source"].endswith("/dev-minio-data")
+'
+
+  # A custom MinIO port also changes the default client URL.
+  # shellcheck disable=SC2086
+  MINIO_API_PORT=19000 CLIENT_TO_S3_URL= compose_config --format=json $dev_files | python3 -c '
+import json
+import sys
+
+services = json.load(sys.stdin)["services"]
+assert services["app"]["environment"]["CLIENT_TO_S3_URL"] == "http://localhost:19000"
+assert any(str(port["published"]) == "19000" and port["target"] == 9000 for port in services["minio"]["ports"])
+'
+  # shellcheck disable=SC2086
+  MINIO_API_PORT=19000 CLIENT_TO_S3_URL=https://storage.example.invalid compose_config --format=json $dev_files | python3 -c '
+import json
+import sys
+
+services = json.load(sys.stdin)["services"]
+assert services["app"]["environment"]["CLIENT_TO_S3_URL"] == "https://storage.example.invalid"
+'
 
   # shellcheck disable=SC2086
   mailpit_service=$(compose_dev_service_json mailpit $dev_files)
@@ -158,18 +205,37 @@ assert environment["MAILPIT_API_URL"] == "http://mailpit:8025/api/v1/send"
   # shellcheck disable=SC2086
   compose_config --quiet $prod_files
   # shellcheck disable=SC2086
-  assert_service_set "prod + infra" "app minio prod-db redis" $prod_files
+  assert_service_set "prod" "app minio prod-db redis" $prod_files
   # shellcheck disable=SC2086
-  assert_service_set \
-    "prod + infra provision" \
-    "app minio minio-provision prod-db redis" \
-    --profile provision $prod_files
+  assert_no_profiles "prod" $prod_files
   # shellcheck disable=SC2086
-  assert_profile_set "prod + infra" "provision" $prod_files
-  # shellcheck disable=SC2086
-  assert_db_port "prod default DB port" "" "9914" "prod-db" $prod_files
-  # shellcheck disable=SC2086
-  assert_db_port "prod custom DB port" "13306" "13306" "prod-db" $prod_files
+  compose_config --format=json $prod_files | python3 -c '
+import json
+import sys
+
+config = json.load(sys.stdin)
+assert config["name"] == "pikume-prod"
+assert set(config["networks"]) == {"default"}
+services = config["services"]
+assert all(set(service["networks"]) == {"default"} for service in services.values())
+app = services["app"]
+assert app["image"].startswith("example.invalid/piku-back@sha256:")
+assert app["environment"]["PROD_DB_URL"] == "jdbc:mysql://prod-db:3306/piku_prod"
+assert app["environment"]["REDIS_URL"] == "redis://redis:6379"
+assert app["environment"]["SERVER_TO_S3_URL"] == "http://minio:9000"
+assert "healthcheck" in app
+assert services["prod-db"]["volumes"][0]["target"] == "/var/lib/mysql"
+assert services["redis"]["volumes"][0]["target"] == "/data"
+for name, volume in (("mysql-data", "fixture-mysql"), ("redis-data", "fixture-redis")):
+    assert config["volumes"][name]["external"] is True
+    assert config["volumes"][name]["name"] == volume
+data = services["minio"]["volumes"][0]
+assert data["type"] == "bind" and data["source"] == "/tmp/fixture-minio"
+assert data["target"] == "/data" and not data.get("bind", {}).get("create_host_path", False)
+assert app["volumes"][0]["read_only"] is True
+for service, port in ((app, "8080"), (services["minio"], "9000")):
+    assert any(p["host_ip"] == "127.0.0.1" and str(p["published"]) == port for p in service["ports"])
+'
 
   rm -f "$env_file_reset"
   trap - EXIT HUP INT TERM
@@ -289,20 +355,21 @@ compose -f docker-compose.dev.yml -f docker-compose.infra.yml up -d minio
 compose -f docker-compose.dev.yml -f docker-compose.infra.yml --profile provision run --rm -T --interactive=false minio-provision
 compose -f docker-compose.dev.yml -f docker-compose.infra.yml up -d --build" \
     dev up
-  compose_runner_minio_id=piku-minio
   assert_compose_runner_command \
-    "prod subsequent up" \
-    "compose -f docker-compose.prod.yml -f docker-compose.infra.yml ps -a -q minio
-compose -f docker-compose.prod.yml -f docker-compose.infra.yml up -d --build" \
+    "prod ps" \
+    "compose -f docker-compose.prod.yml ps" \
+    prod ps
+  assert_compose_runner_failure \
+    "prod up" \
+    "Production up is disabled" \
     prod up
-  compose_runner_minio_id=
-  assert_compose_runner_command \
+  assert_compose_runner_failure \
     "prod down" \
-    "compose -f docker-compose.prod.yml -f docker-compose.infra.yml down" \
+    "Production down is disabled" \
     prod down
-  assert_compose_runner_command \
+  assert_compose_runner_failure \
     "prod rebuild-app" \
-    "compose -f docker-compose.prod.yml -f docker-compose.infra.yml up -d --build --no-deps app" \
+    "Production rebuild-app is disabled" \
     prod rebuild-app
   assert_compose_runner_command \
     "monitor up" \
@@ -318,7 +385,7 @@ compose -f docker-compose.prod.yml -f docker-compose.infra.yml up -d --build" \
     monitor logs
   assert_compose_runner_failure \
     "monitor rebuild-app" \
-    "rebuild-app is only available for dev or prod" \
+    "rebuild-app is only available for dev" \
     monitor rebuild-app
   assert_compose_runner_failure \
     "unknown environment" \

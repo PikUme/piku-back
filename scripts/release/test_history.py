@@ -1,0 +1,70 @@
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+import release
+
+COMMIT = "a" * 40
+PREVIOUS = "b" * 40
+INTRO = "c" * 40
+
+
+class HistoryTests(unittest.TestCase):
+    def setUp(self):
+        self.previous = dict(schemaVersion=1, version="1.0.0", image=release.IMAGE, commit=PREVIOUS,
+                             digest="sha256:" + "d" * 64, minimumDeployerVersion="1.0.0",
+                             deploymentMode="MAINTENANCE", migrations=[{"version": "1", "checksum": 1}])
+        self.releases = [[dict(tag_name="v1.0.0", draft=False, prerelease=False, immutable=True)]]
+        self.remote = COMMIT
+        self.previous_tag = PREVIOUS
+        self.divergent = False
+
+    def command(self, *args):
+        if args[:2] == ("git", "rev-parse"):
+            return self.previous_tag if "v1.0.0" in args[2] else COMMIT
+        if args[:2] == ("git", "ls-remote"):
+            return f"{self.remote}\trefs/tags/v1.1.0"
+        if args[:2] == ("git", "log"):
+            return INTRO
+        if args[:2] == ("gh", "api"):
+            return json.dumps(self.releases)
+        raise AssertionError(args)
+
+    def download(self, args, **kwargs):
+        self.assertEqual(args[:3], ["gh", "release", "download"])
+        directory = Path(args[args.index("--dir") + 1])
+        (directory / "deployment.json").write_text(json.dumps(self.previous))
+
+    def check(self):
+        with patch.object(release, "run", side_effect=self.command), \
+             patch.object(release, "ancestor", side_effect=lambda a, b: not (self.divergent and a == PREVIOUS)), \
+             patch.object(release.subprocess, "run", side_effect=self.download):
+            return release.history("v1.1.0", COMMIT)
+
+    def test_valid_history(self):
+        self.assertEqual(self.check(), self.previous)
+
+    def test_changed_remote_tag_is_rejected(self):
+        self.remote = "e" * 40
+        with self.assertRaisesRegex(ValueError, "Remote tag changed"):
+            self.check()
+
+    def test_previous_tag_mismatch_is_rejected(self):
+        self.previous_tag = "e" * 40
+        with self.assertRaisesRegex(ValueError, "tag and manifest disagree"):
+            self.check()
+
+    def test_divergent_release_is_rejected(self):
+        self.divergent = True
+        with self.assertRaisesRegex(ValueError, "does not descend"):
+            self.check()
+
+    def test_mutable_previous_release_is_rejected(self):
+        self.releases[0][0]["immutable"] = False
+        with self.assertRaisesRegex(ValueError, "not immutable"):
+            self.check()
+
+
+if __name__ == "__main__":
+    unittest.main()
