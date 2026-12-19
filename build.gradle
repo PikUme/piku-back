@@ -114,3 +114,9 @@ tasks.named('bootJar') {
 tasks.named('jar') {
 	exclude('com/pikume/back/tools/**')
 }
+
+// 운영 JAR에는 외부에서 주입하는 인증 파일을 포함하지 않는다.
+tasks.named('processResources') {
+	exclude('**/*firebase*.json', '**/*adminsdk*.json', '**/*service-account*.json',
+			'**/*service_account*.json', '**/*credential*.json')
+}

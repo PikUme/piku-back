@@ -27,11 +27,6 @@ Pikume 프로젝트의 백엔드 저장소입니다.
     # Dev Environment
     DEV_DB_PASSWORD=your_dev_db_password
 
-    # Prod Environment
-    PROD_DB_URL=
-    PROD_DB_USERNAME=
-    PROD_DB_PASSWORD=
-
     # JWT
     JWT_KEY=your_jwt_secret_key
     ```
@@ -68,54 +63,13 @@ Pikume 프로젝트의 백엔드 저장소입니다.
       down
     ```
 
+    개발 Redis와 MinIO는 `dev-redis-data` 볼륨과 `dev-minio-data` 디렉터리를 사용합니다. 기존 개발 데이터가 공유 인프라 경로에 있다면 먼저 백업하고 개발 인스턴스만 중지한 뒤 별도 개발 저장소로 복사합니다. 운영 저장소는 이동하거나 삭제하지 않습니다. 운영과 개발을 같은 호스트에서 실행할 때는 `SERVER_PORT`, `REDIS_PORT`, `MINIO_API_PORT`, `MINIO_CONSOLE_PORT`를 충돌하지 않는 포트로 설정합니다. `CLIENT_TO_S3_URL`을 이미 설정했다면 개발용 MinIO 주소로 함께 바꿉니다. 생략하면 개발 앱은 `MINIO_API_PORT`에 맞는 localhost 주소를 사용합니다.
+
     Mailpit UI는 `http://127.0.0.1:8025`에서 확인할 수 있습니다. IntelliJ에서 호스트 JVM으로 앱을 실행할 때 Mailpit만 시작하는 방법과 실제 API 검증 절차는 [로컬 Mailpit 회원가입 검증 절차서](docs/runbooks/local-mailpit-signup-runbook.md)를 참고하세요.
 
-### 운영용 앱 실행
+### 운영 환경
 
-운영용 애플리케이션 컨테이너는 루트 `.env` 파일을 기준으로 환경변수를 주입받고 Redis, MinIO 인프라 구성과 함께 실행됩니다.
-
-1. **운영 환경을 빌드하고 실행합니다.**
-
-    ```bash
-    docker compose \
-      -f docker-compose.prod.yml \
-      -f docker-compose.infra.yml \
-      up -d --build
-    ```
-
-2. **운영용 앱만 다시 빌드하고 실행합니다.**
-
-    ```bash
-    docker compose \
-      -f docker-compose.prod.yml \
-      -f docker-compose.infra.yml \
-      up -d --build --no-deps app
-    ```
-
-3. **앱 상태와 로그를 확인합니다.**
-
-    ```bash
-    docker compose \
-      -f docker-compose.prod.yml \
-      -f docker-compose.infra.yml \
-      ps app
-    docker compose \
-      -f docker-compose.prod.yml \
-      -f docker-compose.infra.yml \
-      logs -f app
-    ```
-
-4. **운영 환경을 종료합니다.**
-
-    ```bash
-    docker compose \
-      -f docker-compose.prod.yml \
-      -f docker-compose.infra.yml \
-      down
-    ```
-
-- 애플리케이션 로그 파일은 호스트 `./logs/application.log` 에 기록됩니다.
-- `.env` 파일은 이미지에 복사되지 않고, 컨테이너 실행 시 환경변수로만 주입됩니다.
+운영은 `docker-compose.prod.yml` 하나와 `pikume-prod` 프로젝트를 사용합니다. 게시된 이미지로 실행하는 앱과 MySQL, Redis, MinIO는 기본 네트워크에서 서비스 이름으로 통신합니다. 앱과 MinIO의 호스트 포트는 루프백에 게시되며 개발·모니터링 구성은 별도로 유지합니다.
 
 ### 모니터링 실행
 

@@ -40,7 +40,6 @@ run_compose() {
     prod)
       docker compose \
         -f docker-compose.prod.yml \
-        -f docker-compose.infra.yml \
         "$@"
       ;;
     monitor)
@@ -53,6 +52,10 @@ run_compose() {
 
 case "$action" in
   up)
+    if [ "$environment" = "prod" ]; then
+      printf 'Production up is disabled in this helper.\n' >&2
+      exit 2
+    fi
     if [ "$environment" = "monitor" ]; then
       run_compose up -d "$@"
     else
@@ -67,11 +70,19 @@ case "$action" in
     fi
     ;;
   down)
+    if [ "$environment" = "prod" ]; then
+      printf 'Production down is disabled in this helper.\n' >&2
+      exit 2
+    fi
     run_compose down "$@"
     ;;
   rebuild-app)
     if [ "$environment" = "monitor" ]; then
-      printf 'rebuild-app is only available for dev or prod\n' >&2
+      printf 'rebuild-app is only available for dev\n' >&2
+      exit 2
+    fi
+    if [ "$environment" = "prod" ]; then
+      printf 'Production rebuild-app is disabled in this helper.\n' >&2
       exit 2
     fi
     run_compose up -d --build --no-deps "$@" app

@@ -1,46 +1,104 @@
+name: pikume-prod
+
 services:
   app:
-    container_name: piku-prod-app
-    depends_on:
-      - prod-db
-      - redis
-      - minio
-    build:
-      context: .
-    env_file:
-      - .env
+    image: ${APP_IMAGE:?Set APP_IMAGE to the published image digest}
     environment:
       PROFILE: prod
-      SERVER_PORT: ${SERVER_PORT:-8080}
+      SERVER_PORT: "8080"
+      SERVER_SHUTDOWN: graceful
       PROD_DB_URL: jdbc:mysql://prod-db:3306/piku_prod
+      PROD_DB_USERNAME: ${PROD_DB_USERNAME:?Set PROD_DB_USERNAME}
+      PROD_DB_PASSWORD: ${PROD_DB_PASSWORD:?Set PROD_DB_PASSWORD}
       REDIS_URL: redis://redis:6379
       SERVER_TO_S3_URL: http://minio:9000
-      CLIENT_TO_S3_URL: ${CLIENT_TO_S3_URL:-http://localhost:9000}
+      CLIENT_TO_S3_URL: ${CLIENT_TO_S3_URL:?Set CLIENT_TO_S3_URL}
+      STORAGE_TYPE: minio
+      STORAGE_ACCESS_KEY: ${STORAGE_ACCESS_KEY:?Set STORAGE_ACCESS_KEY}
+      STORAGE_SECRET_KEY: ${STORAGE_SECRET_KEY:?Set STORAGE_SECRET_KEY}
+      STORAGE_BUCKET: ${STORAGE_BUCKET:?Set STORAGE_BUCKET}
       GOOGLE_APPLICATION_CREDENTIALS: /app/firebase-credentials.json
+      JWT_KEY: ${JWT_KEY:?Set JWT_KEY}
+      ADMIN_OTP_ENCRYPTION_KEY: ${ADMIN_OTP_ENCRYPTION_KEY:?Set ADMIN_OTP_ENCRYPTION_KEY}
+      MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: "true"
+      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:--Duser.timezone=Asia/Seoul}
+      SPRING_FLYWAY_ENABLED: "false"
+      ADMIN_ACCOUNT_MANAGEMENT_API_ENABLED: ${ADMIN_ACCOUNT_MANAGEMENT_API_ENABLED:-false}
+      ADMIN_ONBOARDING_API_ENABLED: ${ADMIN_ONBOARDING_API_ENABLED:-false}
+      ADMIN_ALLOWED_ORIGINS: ${ADMIN_ALLOWED_ORIGINS:?Set ADMIN_ALLOWED_ORIGINS}
+      ADMIN_SESSION_COOKIE_NAME: ${ADMIN_SESSION_COOKIE_NAME:?Set ADMIN_SESSION_COOKIE_NAME}
+      ADMIN_CSRF_COOKIE_NAME: ${ADMIN_CSRF_COOKIE_NAME:?Set ADMIN_CSRF_COOKIE_NAME}
+      ADMIN_CSRF_HEADER_NAME: ${ADMIN_CSRF_HEADER_NAME:?Set ADMIN_CSRF_HEADER_NAME}
+      ADMIN_CSRF_COOKIE_DOMAIN: ${ADMIN_CSRF_COOKIE_DOMAIN:?Set ADMIN_CSRF_COOKIE_DOMAIN}
+      AI_IMAGE_MODEL: ${AI_IMAGE_MODEL:-gemini-2.5-flash-image}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:?Set DISCORD_WEBHOOK_URL}
+      OUTBOUNDEMAIL_APIKEY: ${OUTBOUNDEMAIL_APIKEY:?Set OUTBOUNDEMAIL_APIKEY}
+      MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS:?Set MAIL_FROM_ADDRESS}
+      FEEDBACK_RECIPIENT: ${FEEDBACK_RECIPIENT:?Set FEEDBACK_RECIPIENT}
+      MONITORING_ALLOWED_IPS: ${MONITORING_ALLOWED_IPS:-172.18.0.0/16,192.168.0.0/16}
+      PHOTO_OPTIMIZATION_ENABLED: ${PHOTO_OPTIMIZATION_ENABLED:-false}
+      PHOTO_OPTIMIZATION_FIXED_DELAY_MS: ${PHOTO_OPTIMIZATION_FIXED_DELAY_MS:-300000}
+      PHOTO_OPTIMIZATION_BATCH_SIZE: ${PHOTO_OPTIMIZATION_BATCH_SIZE:-10}
+      PHOTO_OPTIMIZATION_MAX_ATTEMPTS: ${PHOTO_OPTIMIZATION_MAX_ATTEMPTS:-3}
+      PHOTO_OPTIMIZATION_QUALITY: ${PHOTO_OPTIMIZATION_QUALITY:-0.82}
+      IMAGE_PUBLIC_CACHE_CONTROL: ${IMAGE_PUBLIC_CACHE_CONTROL:-public, max-age=300, s-maxage=1200}
+      IMAGE_PRIVATE_CACHE_CONTROL: ${IMAGE_PRIVATE_CACHE_CONTROL:-private, no-store, max-age=0}
     ports:
-      - "${SERVER_PORT:-8080}:${SERVER_PORT:-8080}"
+      - "127.0.0.1:8080:8080"
     volumes:
-      - ./logs:/app/logs
-      - ./${GOOGLE_APPLICATION_CREDENTIALS}:/app/firebase-credentials.json:ro
+      - type: bind
+        source: ${FIREBASE_CREDENTIALS_PATH:?Set FIREBASE_CREDENTIALS_PATH}
+        target: /app/firebase-credentials.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - app-logs:/app/logs
     restart: unless-stopped
+    stop_grace_period: 120s
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:${SERVER_PORT:-8080}/actuator || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/actuator/health && curl -fsS http://127.0.0.1:8080/actuator/health/readiness"]
       interval: 30s
       timeout: 10s
       retries: 5
-      start_period: 40s
+      start_period: 60s
 
   prod-db:
-    image: mysql:8.0
-    container_name: piku-prod-mysql
-    ports:
-      - "${DB_PORT:-9914}:3306"
-    restart: unless-stopped
+    image: ${MYSQL_IMAGE:?Set MYSQL_IMAGE to the approved version}
     environment:
-      MYSQL_ROOT_PASSWORD: ${PROD_DB_PASSWORD:-1234}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD}
       MYSQL_DATABASE: piku_prod
     volumes:
-      - piku-data:/var/lib/mysql
+      - mysql-data:/var/lib/mysql
+    restart: unless-stopped
+
+  redis:
+    image: ${REDIS_IMAGE:?Set REDIS_IMAGE to the approved version}
+    volumes:
+      - redis-data:/data
+    restart: unless-stopped
+
+  minio:
+    image: ${MINIO_IMAGE:?Set MINIO_IMAGE to the approved version}
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD}
+    ports:
+      - "127.0.0.1:9000:9000"
+    volumes:
+      - type: bind
+        source: ${MINIO_DATA_DIR:?Set MINIO_DATA_DIR to the existing absolute path}
+        target: /data
+        bind:
+          create_host_path: false
+    restart: unless-stopped
 
 volumes:
-  piku-data:
+  mysql-data:
+    external: true
+    name: ${MYSQL_VOLUME_NAME:?Set MYSQL_VOLUME_NAME to the existing volume}
+  redis-data:
+    external: true
+    name: ${REDIS_VOLUME_NAME:?Set REDIS_VOLUME_NAME to the existing volume}
+  app-logs:
