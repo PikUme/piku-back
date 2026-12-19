@@ -293,8 +293,10 @@ function Assert-ObjectRead {
         catch { throw 'Object read failed' }
         try {
             if ([int]$response.StatusCode -notin @(200, 206)) { throw 'Object read failed' }
-            $stream = $response.Content.ReadAsStream()
-            try { if ($stream.ReadByte() -lt 0) { throw 'Probe object is empty' } } finally { $stream.Dispose() }
+            try {
+                $stream = $response.Content.ReadAsStream()
+                try { if ($stream.ReadByte() -lt 0) { throw 'Probe object is empty' } } finally { $stream.Dispose() }
+            } catch { throw 'Object read failed' }
         } finally { $response.Dispose() }
     } finally { $request.Dispose(); $client.Dispose() }
 }
