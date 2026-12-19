@@ -51,11 +51,21 @@ Assert-That (-not (Test-StructuralFailure 'Database query unavailable' $true)) '
 function Assert-Image { param($Manifest) return 'image' }
 function Get-ServiceContainer { param($Service, [switch]$IncludeStopped) return @{ Image = 'image'; State = $script:healthState } }
 $script:healthState = @{ Running = $true; Health = @{ Status = 'healthy' } }
-function Invoke-Compose { param([string[]]$Arguments) return ('{"status":"' + $script:health + '"}') }
+function Invoke-Compose {
+    param([string[]]$Arguments)
+    if ($script:health -eq 'docker failed') { throw 'docker failed' }
+    if ($script:health -eq 'PROBE_FAILED') { return 'PROBE_FAILED' }
+    return ('{"status":"' + $script:health + '"}')
+}
 $script:health = 'UP'
 Assert-App @{}
 $script:health = 'UNKNOWN'
 Assert-Throws { Assert-App @{} }
+foreach ($pair in @(@('docker failed', 'docker failed'), @('PROBE_FAILED', 'App health unavailable'))) {
+    $script:health = $pair[0]
+    try { Assert-App @{}; throw 'Expected failure' }
+    catch { Assert-That ($_.Exception.Message -ceq $pair[1]) 'Health probe failure was misclassified' }
+}
 $script:healthState = @{ Running = $true }
 Assert-Throws { Assert-App @{} }
 Assert-Throws { Wait-PendingReady }
@@ -112,12 +122,18 @@ function Get-ServiceContainer {
 }
 function Assert-App {
     param($Manifest, [switch]$Proxied)
+    if ($script:sim.recordChecking -and $script:sim.lookupFault -eq 'record-health') {
+        $script:sim.lookupFault = $null; $script:sim.recordChecking = $false; $script:sim.afterReady = $false
+        throw 'docker failed'
+    }
     if ($script:sim.recordChecking) { $null = Assert-Image $Manifest }
     if ($script:sim.previousProbeBroken -and $Manifest.version -eq '1.0.0') { throw 'Proxied API unavailable' }
     if ($script:sim.probeBroken -and $Manifest.version -eq '1.1.0') { throw 'Proxied API unavailable' }
     if (-not $script:sim.running -or $script:sim.live -ne $(if ($Manifest.version -eq '1.0.0') { 'old' } else { 'new' })) { throw 'App unavailable' }
 }
-function Assert-Infrastructure { if ($script:sim.structuralBroken) { throw 'Unexpected infrastructure image' }; if ($script:sim.infraBroken) { throw 'docker failed' } }
+function Assert-Infrastructure {
+    if ($script:sim.failNextInfra) { $script:sim.failNextInfra = $false; throw 'docker failed' }
+    if ($script:sim.structuralBroken) { throw 'Unexpected infrastructure image' }; if ($script:sim.infraBroken) { throw 'docker failed' } }
 function Get-SchemaHash {
     if ($script:sim.afterReady -and $script:sim.lookupFault -eq 'rollback-schema') {
         $script:sim.lookupFault = $null; $script:sim.afterReady = $false
@@ -172,22 +188,26 @@ function Wait-App {
         throw 'App verification timed out'
     }
     Assert-App $Manifest
+    if ($script:sim.failPostTarget -and $Manifest.version -eq '1.1.0') { $script:sim.failNextInfra = $true; $script:sim.failPostTarget = $false }
+    if ($script:sim.failPostPrevious -and $Manifest.version -eq '1.0.0') { $script:sim.failNextInfra = $true; $script:sim.failPostPrevious = $false }
 }
 
 $temp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 [void][IO.Directory]::CreateDirectory($temp)
 try {
-    foreach ($scenario in @('success', 'rollback', 'hold', 'migration', 'interrupted', 'transient', 'starting', 'pending-probe', 'previous-probe', 'missing-app', 'bad-label', 'bad-image', 'second-mismatch', 'previous-running', 'adopt-pending', 'lookup-container', 'lookup-target', 'lookup-previous', 'lookup-rollback-schema', 'lookup-record-container', 'lookup-record-image-target', 'lookup-record-image-previous', 'lookup-record-db', 'pending-start-timeout', 'baseline-checksum', 'drift', 'rollback-drift')) {
+    foreach ($scenario in @('success', 'rollback', 'hold', 'migration', 'interrupted', 'transient', 'starting', 'pending-probe', 'previous-probe', 'missing-app', 'bad-label', 'bad-image', 'second-mismatch', 'previous-running', 'adopt-pending', 'lookup-container', 'lookup-target', 'lookup-previous', 'lookup-rollback-schema', 'lookup-record-container', 'lookup-record-image-target', 'lookup-record-image-previous', 'lookup-record-db', 'lookup-record-health', 'postcheck', 'rollback-postcheck', 'pending-start-timeout', 'baseline-checksum', 'drift', 'rollback-drift')) {
         $script:StateDirectory = Join-Path $temp $scenario
-        $script:sim = @{ live = 'old'; running = $true; healthBroken = $false; rollbackBroken = $false; migrationBlocked = $false; infraBroken = $false; schemaDrift = $false; driftOnFailure = $false; starting = $false; probeBroken = $false; previousProbeBroken = $false; missingApp = $false; badLabel = $false; badImage = $false; structuralBroken = $false; breakOnRecheck = $false; afterReady = $false; recordChecking = $false; lookupFault = $null }
+        $script:sim = @{ live = 'old'; running = $true; healthBroken = $false; rollbackBroken = $false; migrationBlocked = $false; infraBroken = $false; schemaDrift = $false; driftOnFailure = $false; starting = $false; probeBroken = $false; previousProbeBroken = $false; missingApp = $false; badLabel = $false; badImage = $false; structuralBroken = $false; breakOnRecheck = $false; afterReady = $false; recordChecking = $false; lookupFault = $null; failNextInfra = $false; failPostTarget = $false; failPostPrevious = $false }
         Assert-That ((Invoke-Deployment 'Initialize' 'v1.0.0' ('a' * 64)) -eq 0) 'Initialization failed'
-        if ($scenario -in @('rollback', 'hold')) { $script:sim.healthBroken = $true }
+        if ($scenario -in @('rollback', 'hold', 'rollback-postcheck')) { $script:sim.healthBroken = $true }
+        if ($scenario -eq 'postcheck') { $script:sim.failPostTarget = $true }
+        if ($scenario -eq 'rollback-postcheck') { $script:sim.failPostPrevious = $true }
         if ($scenario -eq 'hold') { $script:sim.rollbackBroken = $true }
         if ($scenario -eq 'migration') { $script:sim.migrationBlocked = $true }
         if ($scenario -eq 'baseline-checksum') { $script:new.migrations[0].checksum = 999 }
         if ($scenario -eq 'drift') { $script:sim.schemaDrift = $true }
         if ($scenario -eq 'rollback-drift') { $script:sim.healthBroken = $true; $script:sim.driftOnFailure = $true }
-        if ($scenario -in @('interrupted', 'transient', 'starting', 'pending-probe', 'previous-probe', 'missing-app', 'bad-label', 'bad-image', 'second-mismatch', 'previous-running', 'adopt-pending', 'lookup-container', 'lookup-target', 'lookup-previous', 'lookup-rollback-schema', 'lookup-record-container', 'lookup-record-image-target', 'lookup-record-image-previous', 'lookup-record-db', 'pending-start-timeout')) {
+        if ($scenario -in @('interrupted', 'transient', 'starting', 'pending-probe', 'previous-probe', 'missing-app', 'bad-label', 'bad-image', 'second-mismatch', 'previous-running', 'adopt-pending', 'lookup-container', 'lookup-target', 'lookup-previous', 'lookup-rollback-schema', 'lookup-record-container', 'lookup-record-image-target', 'lookup-record-image-previous', 'lookup-record-db', 'lookup-record-health', 'pending-start-timeout')) {
             $path = Join-Path $script:StateDirectory 'state.json'
             $s = Get-Content -Raw $path | ConvertFrom-Json -AsHashtable
             $s.pending = $script:new
@@ -233,6 +253,17 @@ try {
             }
             'pending-start-timeout' {
                 Assert-That ($result -eq 1 -and $script:sim.live -eq 'old' -and 'v1.1.0' -in $state.quarantined -and -not $state.hold) 'Timed out startup was not rolled back'
+            }
+            { $_ -in @('postcheck', 'rollback-postcheck') } {
+                $expectedLive = if ($scenario -eq 'postcheck') { 'new' } else { 'old' }
+                Assert-That ($result -eq 1 -and $state.pending -and -not $state.hold -and $state.quarantined.Count -eq 0 -and $script:sim.live -eq $expectedLive) 'Postcheck outage caused rollback or hold'
+                $script:sim.healthBroken = $false
+                $recovered = Invoke-Deployment 'Run' ''
+                if ($scenario -eq 'postcheck') {
+                    Assert-That ($recovered -eq 0 -and $script:sim.live -eq 'new') 'Healthy target was not promoted'
+                } else {
+                    Assert-That ($recovered -eq 1 -and $script:sim.live -eq 'old') 'Healthy rollback was not reconciled'
+                }
             }
             { $_ -like 'lookup-*' } {
                 Assert-That ($result -eq 1 -and $state.pending -and -not $state.hold -and $state.quarantined.Count -eq 0) 'Transient lookup caused hold or quarantine'

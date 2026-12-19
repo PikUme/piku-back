@@ -143,11 +143,12 @@ function Assert-App {
         throw 'App health status missing'
     }
     if ($app.State.Health.Status -ne 'healthy') { throw 'App image or health mismatch' }
+    $probe = 'if body=$(curl -fsS --max-time 5 "$1" 2>/dev/null); then printf "%s" "$body"; else printf "PROBE_FAILED"; fi'
     foreach ($path in @('/actuator/health', '/actuator/health/readiness')) {
-        try {
-            $health = (Invoke-Compose @('exec', '-T', 'app', 'curl', '-fsS', '--max-time', '5', ('http://127.0.0.1:8080' + $path))) | ConvertFrom-Json -AsHashtable
-        } catch { throw 'App health unavailable' }
-        if ($health.status -cne 'UP') { throw 'App health status is not UP' }
+        $body = Invoke-Compose @('exec', '-T', 'app', 'sh', '-c', $probe, 'sh', ('http://127.0.0.1:8080' + $path))
+        if ($body -ceq 'PROBE_FAILED') { throw 'App health unavailable' }
+        try { $health = $body | ConvertFrom-Json -AsHashtable } catch { throw 'App health unavailable' }
+        if (-not $health -or $health.status -cne 'UP') { throw 'App health status is not UP' }
     }
     if ($Proxied) {
         $uri = 'https://api.pikume.com/api/characters/fixed?deploymentProbe=' + [guid]::NewGuid().ToString('N')
@@ -288,7 +289,8 @@ function Assert-ObjectRead {
         [void]$request.Headers.TryAddWithoutValidation('x-amz-content-sha256', $empty)
         [void]$request.Headers.TryAddWithoutValidation('x-amz-date', $stamp)
         $request.Headers.Range = [Net.Http.Headers.RangeHeaderValue]::new(0, 0)
-        $response = $client.Send($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead)
+        try { $response = $client.Send($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead) }
+        catch { throw 'Object read failed' }
         try {
             if ([int]$response.StatusCode -notin @(200, 206)) { throw 'Object read failed' }
             $stream = $response.Content.ReadAsStream()

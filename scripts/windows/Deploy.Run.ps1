@@ -1,7 +1,8 @@
 function Test-LookupUnavailable {
     param([string]$Reason)
-    return $Reason -in @('docker failed', 'Database query unavailable',
-        'App verification timed out (docker failed)', 'App verification timed out (Database query unavailable)')
+    return $Reason -in @('docker failed', 'Database query unavailable', 'Redis unavailable', 'Object read failed',
+        'App verification timed out (docker failed)', 'App verification timed out (Database query unavailable)',
+        'App verification timed out (Redis unavailable)', 'App verification timed out (Object read failed)')
 }
 
 function Test-StructuralFailure {
@@ -225,8 +226,17 @@ function Invoke-Deployment {
                 return 1
             }
             Set-App $state.current
-            Wait-App $state.current
-            Assert-InfraIdentity $state.pendingInfra
+            try {
+                Wait-App $state.current
+                Assert-InfraIdentity $state.pendingInfra
+            } catch {
+                $reason = Get-FailureReason $_
+                if (Test-LookupUnavailable $reason) {
+                    Write-Event 'deferred' $stage $target $reason
+                    return 1
+                }
+                throw
+            }
             $state.quarantined = @($state.quarantined) + @('v' + $target.version)
             $state.pending = $null
             $state.pendingInfra = $null
@@ -268,6 +278,10 @@ function Invoke-Deployment {
             Assert-InfraIdentity $state.pendingInfra
         } catch {
             $failureReason = Get-FailureReason $_
+            if (Test-LookupUnavailable $failureReason) {
+                Write-Event 'deferred' $stage $target $failureReason
+                return 1
+            }
             $stage = 'rollback'
             try {
                 Assert-InfraIdentity $state.pendingInfra
@@ -287,6 +301,10 @@ function Invoke-Deployment {
                 return 1
             } catch {
                 $rollbackReason = Get-FailureReason $_
+                if (Test-LookupUnavailable $rollbackReason) {
+                    Write-Event 'deferred' $stage $target $rollbackReason
+                    return 1
+                }
                 $state.hold = $true
                 $state.quarantined = @(@($state.quarantined) + @('v' + $target.version) | Select-Object -Unique)
                 Write-State $state
