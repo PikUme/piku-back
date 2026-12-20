@@ -118,6 +118,29 @@ assert_db_port() {
   fi
 }
 
+assert_prod_server_port() (
+  setting=$1
+  expected=$2
+  case "$setting" in
+    unset) unset SERVER_PORT ;;
+    empty) export SERVER_PORT= ;;
+    custom) export SERVER_PORT=18080 ;;
+    *) exit 2 ;;
+  esac
+  compose_config --format=json -f docker-compose.prod.yml | python3 -c '
+import json, sys
+app = json.load(sys.stdin)["services"]["app"]
+port = sys.argv[1]
+assert str(app["environment"]["SERVER_PORT"]) == port
+ports = app["ports"]
+assert len(ports) == 1
+assert ports[0]["host_ip"] == "127.0.0.1"
+assert str(ports[0]["published"]) == port and str(ports[0]["target"]) == port
+probe = app["healthcheck"]["test"][1]
+assert probe.count("SERVER_PORT:-8080") == 2
+' "$expected"
+)
+
 validate_core() {
   env_file_reset=$(mktemp)
   trap 'rm -f "$env_file_reset"' EXIT HUP INT TERM
@@ -233,9 +256,12 @@ data = services["minio"]["volumes"][0]
 assert data["type"] == "bind" and data["source"] == "/tmp/fixture-minio"
 assert data["target"] == "/data" and not data.get("bind", {}).get("create_host_path", False)
 assert app["volumes"][0]["read_only"] is True
-for service, port in ((app, "8080"), (services["minio"], "9000")):
-    assert any(p["host_ip"] == "127.0.0.1" and str(p["published"]) == port for p in service["ports"])
+assert any(p["host_ip"] == "127.0.0.1" and str(p["published"]) == "9000" for p in services["minio"]["ports"])
 '
+
+  assert_prod_server_port unset 8080
+  assert_prod_server_port empty 8080
+  assert_prod_server_port custom 18080
 
   rm -f "$env_file_reset"
   trap - EXIT HUP INT TERM

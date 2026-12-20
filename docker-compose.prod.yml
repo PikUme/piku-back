@@ -5,7 +5,7 @@ services:
     image: ${APP_IMAGE:?Set APP_IMAGE to the published image digest}
     environment:
       PROFILE: prod
-      SERVER_PORT: "8080"
+      SERVER_PORT: ${SERVER_PORT:-8080}
       SERVER_SHUTDOWN: graceful
       PROD_DB_URL: jdbc:mysql://prod-db:3306/piku_prod
       PROD_DB_USERNAME: ${PROD_DB_USERNAME:?Set PROD_DB_USERNAME}
@@ -45,7 +45,7 @@ services:
       IMAGE_PUBLIC_CACHE_CONTROL: ${IMAGE_PUBLIC_CACHE_CONTROL:-public, max-age=300, s-maxage=1200}
       IMAGE_PRIVATE_CACHE_CONTROL: ${IMAGE_PRIVATE_CACHE_CONTROL:-private, no-store, max-age=0}
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${SERVER_PORT:-8080}:${SERVER_PORT:-8080}"
     volumes:
       - type: bind
         source: ${FIREBASE_CREDENTIALS_PATH:?Set FIREBASE_CREDENTIALS_PATH}
@@ -57,7 +57,7 @@ services:
     restart: unless-stopped
     stop_grace_period: 120s
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/actuator/health && curl -fsS http://127.0.0.1:8080/actuator/health/readiness"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:$${SERVER_PORT:-8080}/actuator/health && curl -fsS http://127.0.0.1:$${SERVER_PORT:-8080}/actuator/health/readiness"]
       interval: 30s
       timeout: 10s
       retries: 5

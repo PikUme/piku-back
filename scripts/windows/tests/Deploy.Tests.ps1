@@ -51,14 +51,19 @@ Assert-That (-not (Test-StructuralFailure 'Database query unavailable' $true)) '
 function Assert-Image { param($Manifest) return 'image' }
 function Get-ServiceContainer { param($Service, [switch]$IncludeStopped) return @{ Image = 'image'; State = $script:healthState } }
 $script:healthState = @{ Running = $true; Health = @{ Status = 'healthy' } }
+$script:probePaths = @()
 function Invoke-Compose {
     param([string[]]$Arguments)
+    Assert-That ($Arguments[0] -ceq 'exec' -and $Arguments[2] -ceq 'app') 'Unexpected probe command'
+    Assert-That ($Arguments[5].Contains('${SERVER_PORT:-8080}')) 'Probe must use the container port'
+    $script:probePaths += $Arguments[7]
     if ($script:health -eq 'docker failed') { throw 'docker failed' }
     if ($script:health -eq 'PROBE_FAILED') { return 'PROBE_FAILED' }
     return ('{"status":"' + $script:health + '"}')
 }
 $script:health = 'UP'
 Assert-App @{}
+Assert-That (($script:probePaths -join ',') -ceq '/actuator/health,/actuator/health/readiness') 'Unexpected probe endpoints'
 $script:health = 'UNKNOWN'
 Assert-Throws { Assert-App @{} }
 foreach ($pair in @(@('docker failed', 'docker failed'), @('PROBE_FAILED', 'App health unavailable'))) {
