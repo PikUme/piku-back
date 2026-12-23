@@ -241,6 +241,8 @@ function Invoke-Deployment {
                     }
                 }
                 if ($verified -and $isTarget) {
+                    $inputValues = Get-RuntimeInput
+                    if ($inputValues.Revision -cne $script:ExpectedRuntimeRevision) { throw 'Runtime revision changed' }
                     $state.current = $target
                     $state.configHash = $targetHash
                     $state.pending = $null

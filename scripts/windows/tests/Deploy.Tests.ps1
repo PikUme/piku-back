@@ -10,6 +10,7 @@ Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot '../Deploy.Run.ps1')
 $script:realWaitPendingReady = ${function:Wait-PendingReady}
 $script:realConfirmAppRuntime = ${function:Confirm-AppRuntime}
+$script:realGetRuntimeInput = ${function:Get-RuntimeInput}
 $script:ExpectedRuntimeRevision = 'a' * 64
 $script:RuntimeInput = $null
 $script:RuntimeProvider = $null
@@ -539,6 +540,43 @@ try {
     Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.live -eq 'old' -and $script:sent -eq 1) 'Previous app did not recover'
     $actual = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
     Assert-That (-not $actual.pending -and -not $actual.hold -and 'v1.1.0' -in $actual.quarantined) 'Interrupted rollback was not reconciled'
+    $actual.pending = $script:new
+    $actual.pendingInfra = 'db,redis,minio'
+    $actual.pendingSince = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    Write-State $actual
+    $script:sim.live = 'new'
+    $script:candidateHealth = 'healthy'
+    $script:providerMode = 'unavailable'
+    $script:providerCalls = 0
+    $script:RuntimeProvider = {
+        $script:providerCalls++
+        if ($script:providerMode -eq 'unavailable') { throw 'Input unavailable' }
+        return @{
+            RUNTIME_REVISION = $(if ($script:providerMode -eq 'rotated') { 'c' * 64 } else { 'a' * 64 })
+            PROD_DB_USERNAME = 'test-user'; PROD_DB_PASSWORD = 'test-password'
+            STORAGE_ACCESS_KEY = 'test-access'; STORAGE_SECRET_KEY = 'test-secret'
+            JWT_KEY = 'test-jwt'; ADMIN_OTP_ENCRYPTION_KEY = 'test-otp'
+            DISCORD_WEBHOOK_URL = 'test-url'; OUTBOUNDEMAIL_APIKEY = 'test-mail'
+            FIREBASE_CREDENTIALS_JSON = '{"type":"service_account"}'
+        }
+    }
+    Set-Item -Path Function:Get-RuntimeInput -Value $script:realGetRuntimeInput
+    Assert-That ((Invoke-Deployment 'Run' '') -eq 1) 'Unavailable provider promoted candidate'
+    $actual = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+    Assert-That ($actual.current.version -eq '1.0.0' -and $actual.pending.version -eq '1.1.0' -and -not $actual.hold) 'Provider failure changed pending state'
+    $script:providerMode = 'rotated'
+    Assert-That ((Invoke-Deployment 'Run' '') -eq 1) 'Rotated input promoted candidate'
+    $actual = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+    Assert-That ($actual.current.version -eq '1.0.0' -and $actual.pending.version -eq '1.1.0' -and $actual.hold) 'Rotation did not hold'
+    $actual.hold = $false
+    Write-State $actual
+    $script:providerMode = 'available'
+    Assert-That ((Invoke-Deployment 'Run' '') -eq 0) 'Healthy candidate was not promoted after retry'
+    $actual = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+    Assert-That ($actual.current.version -eq '1.1.0' -and -not $actual.pending -and -not $actual.hold) 'Retry did not record promotion'
+    $script:providerMode = 'unavailable'
+    $script:providerCalls = 0
+    Assert-That ((Invoke-Deployment 'Run' '') -eq 0 -and $script:providerCalls -eq 0) 'Unchanged deployment queried input'
 } finally { Remove-Item -LiteralPath $temp -Recurse -Force }
 Write-Host 'Windows deployment mock checks passed'
 
