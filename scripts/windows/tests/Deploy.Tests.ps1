@@ -1,3 +1,6 @@
+# CI에서 배포와 작업 등록을 모의 상태로 검사한다.
+# 스키마 변경 차단, 앱 복구와 실패 버전 재시도 방지를 확인한다.
+
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'

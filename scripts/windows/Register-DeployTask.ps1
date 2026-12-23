@@ -1,3 +1,6 @@
+# Windows 작업 스케줄러에 배포 작업을 등록할 때 실행한다.
+# 2분 간격으로 실행하고 중복 실행을 막도록 작업을 설정한다.
+
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [Parameter(Mandatory)][object]$Action,

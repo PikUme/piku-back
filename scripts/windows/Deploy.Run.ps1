@@ -1,3 +1,6 @@
+# 배포 진입점에서 불러와 릴리스와 데이터 호환성을 확인한다.
+# 앱만 교체하고 실패하면 복구하며 실패 버전의 재시도를 차단한다.
+
 function Test-LookupUnavailable {
     param([string]$Reason)
     return $Reason -in @('docker failed', 'Database query unavailable', 'Redis unavailable', 'Object read failed',

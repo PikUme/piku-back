@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Reject credential files in the executable JAR without reading their contents."""
+"""CI에서 실행 JAR에 인증 파일이 포함됐는지 검사한다.
+파일 이름이 검사 대상과 일치하면 빌드를 실패시킨다."""
+
 from pathlib import PurePosixPath
 import re
 import sys

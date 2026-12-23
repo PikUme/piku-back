@@ -1,3 +1,6 @@
+"""정식 버전의 숫자 비교와 마이그레이션 체크섬·순서를 검증한다.
+중복·지원하지 않는 마이그레이션과 잘못된 명세 식별자는 거부한다."""
+
 import tempfile
 from pathlib import Path
 import unittest

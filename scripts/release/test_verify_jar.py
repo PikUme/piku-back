@@ -1,3 +1,6 @@
+"""JAR 검사에서 인증 파일 이름을 탐지하는지 검증한다.
+일반 파일만 있는 JAR은 통과하고 검사 대상이 있으면 거부하는지 확인한다."""
+
 import tempfile
 from pathlib import Path
 import unittest

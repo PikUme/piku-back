@@ -1,3 +1,6 @@
+"""릴리스 이력 검사에서 태그 변경과 갈라진 커밋을 거부하는지 검증한다.
+이전 태그와 명세가 일치하고 이력이 이어지는 경우를 확인한다."""
+
 import json
 from pathlib import Path
 import unittest

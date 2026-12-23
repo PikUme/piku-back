@@ -1,3 +1,6 @@
+# Windows에서 배포 작업을 시작할 때 실행한다.
+# 공통 함수와 실행 흐름을 불러와 요청한 작업을 수행한다.
+
 [CmdletBinding()]
 param(
     [ValidateSet('Run', 'Initialize', 'Adopt', 'ClearFailure', 'Resume', 'InspectSchema')]

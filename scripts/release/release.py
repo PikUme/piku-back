@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Validate release history and generate the deployment manifest."""
+"""정식 버전 태그가 가리키는 커밋이 이전 릴리스의 이력을 잇는지 확인한다.
+검증한 커밋과 이미지 정보를 deployment.json으로 기록한다."""
+
 import argparse
 import json
 from pathlib import Path

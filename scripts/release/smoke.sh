@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# 릴리스할 앱 이미지를 임시 MySQL·Redis·MinIO와 함께 실행한다.
+# 앱의 준비·상태 응답이 정상인지 확인하고 임시 자원을 정리한다.
+
 set -euo pipefail
 image="${1:?Pass the image to test}"
 prefix="piku-release-${RANDOM}-${RANDOM}"

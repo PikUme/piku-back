@@ -1,3 +1,6 @@
+# 배포 진입점에서 불러오는 공통 검사 함수를 정의한다.
+# 릴리스 이미지와 DB·Redis·MinIO 연결 및 데이터 상태를 확인한다.
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $script:Repository = 'PikUme/piku-back'
