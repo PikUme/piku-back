@@ -19,32 +19,52 @@ function Assert-Throws {
     Assert-That $threw 'Expected failure'
 }
 
-$env:FIREBASE_CREDENTIALS_PATH = 'C:\Fixture\firebase.json'
-$env:GEMINI_API_KEY = 'inherited-fixture'
-$script:providerCalls = 0
-$script:RuntimeProvider = {
-    $script:providerCalls++
-    $values = @{}
-    foreach ($key in $script:AppKeys) { $values[$key] = 'fixture-value' }
-    return $values
+$fixtureDirectory = [IO.Directory]::CreateTempSubdirectory('pik69-path-').FullName
+$fixtureFile = Join-Path $fixtureDirectory 'fixture.txt'
+[IO.File]::WriteAllText($fixtureFile, 'fixture')
+$savedTool = (Get-Command Invoke-Tool).ScriptBlock
+try {
+    $env:FIREBASE_CREDENTIALS_PATH = $fixtureFile
+    $env:GEMINI_API_KEY = 'inherited-fixture'
+    $script:providerCalls = 0
+    $script:RuntimeProvider = {
+        $script:providerCalls++
+        $values = @{}
+        foreach ($key in $script:AppKeys) { $values[$key] = 'fixture-value' }
+        return $values
+    }
+    Initialize-AppRuntime
+    Initialize-AppRuntime
+    Assert-That ($script:providerCalls -eq 1) 'Runtime must be reused within one deployment'
+    Assert-That ([string]::IsNullOrEmpty($env:GEMINI_API_KEY)) 'Optional value must not be inherited'
+    Assert-That ($env:PROD_DB_USERNAME -ceq 'fixture-value') 'Runtime must be passed to Compose'
+    $script:toolCalls = 0
+    function Invoke-Tool { $script:toolCalls++; return 'unexpected' }
+    foreach ($invalidPath in @((Join-Path $fixtureDirectory 'missing.txt'), $fixtureDirectory)) {
+        $env:FIREBASE_CREDENTIALS_PATH = $invalidPath
+        Assert-Throws { Invoke-Compose @('stop', '-t', '120', 'app') }
+        Assert-Throws { Set-App @{ digest = 'sha256:fixture' } }
+        Assert-That ($script:toolCalls -eq 0) 'Invalid file path must prevent app stop and creation'
+    }
+    Set-Item -Path Function:Invoke-Tool -Value $savedTool
+    $env:FIREBASE_CREDENTIALS_PATH = $fixtureFile
+    Clear-AppRuntime
+    Assert-That ($env:GEMINI_API_KEY -ceq 'inherited-fixture') 'Process environment must be restored'
+    $script:RuntimeProvider = { @{ PROD_DB_USERNAME = 'fixture-value' } }
+    Assert-Throws { Initialize-AppRuntime }
+    $script:RuntimeProvider = { @{ UNKNOWN = 'fixture-value' } }
+    Assert-Throws { Initialize-AppRuntime }
+    $script:RuntimeProvider = { throw 'sensitive provider failure' }
+    try { Initialize-AppRuntime; throw 'Expected failure' }
+    catch { Assert-That ($_.Exception.Message -ceq 'App runtime unavailable') 'Provider errors must be sanitized' }
+    $env:FIREBASE_CREDENTIALS_PATH = $null
+    Assert-Throws { Initialize-AppRuntime }
+} finally {
+    Set-Item -Path Function:Invoke-Tool -Value $savedTool
+    Clear-AppRuntime
+    $script:RuntimeProvider = $null
+    Remove-Item -LiteralPath $fixtureDirectory -Recurse -Force
 }
-Initialize-AppRuntime
-Initialize-AppRuntime
-Assert-That ($script:providerCalls -eq 1) 'Runtime must be reused within one deployment'
-Assert-That ([string]::IsNullOrEmpty($env:GEMINI_API_KEY)) 'Optional value must not be inherited'
-Assert-That ($env:PROD_DB_USERNAME -ceq 'fixture-value') 'Runtime must be passed to Compose'
-Clear-AppRuntime
-Assert-That ($env:GEMINI_API_KEY -ceq 'inherited-fixture') 'Process environment must be restored'
-$script:RuntimeProvider = { @{ PROD_DB_USERNAME = 'fixture-value' } }
-Assert-Throws { Initialize-AppRuntime }
-$script:RuntimeProvider = { @{ UNKNOWN = 'fixture-value' } }
-Assert-Throws { Initialize-AppRuntime }
-$script:RuntimeProvider = { throw 'sensitive provider failure' }
-try { Initialize-AppRuntime; throw 'Expected failure' }
-catch { Assert-That ($_.Exception.Message -ceq 'App runtime unavailable') 'Provider errors must be sanitized' }
-$env:FIREBASE_CREDENTIALS_PATH = $null
-Assert-Throws { Initialize-AppRuntime }
-$script:RuntimeProvider = $null
 
 function Invoke-Compose {
     param([string[]]$Arguments)
@@ -236,7 +256,7 @@ function Wait-App {
 $temp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 [void][IO.Directory]::CreateDirectory($temp)
 try {
-    foreach ($scenario in @('success', 'rollback', 'hold', 'migration', 'interrupted', 'transient', 'starting', 'pending-probe', 'previous-probe', 'missing-app', 'bad-label', 'bad-image', 'second-mismatch', 'previous-running', 'adopt-pending', 'lookup-container', 'lookup-target', 'lookup-previous', 'lookup-rollback-schema', 'lookup-record-container', 'lookup-record-image-target', 'lookup-record-image-previous', 'lookup-record-db', 'lookup-record-health', 'postcheck', 'rollback-postcheck', 'pending-start-timeout', 'baseline-checksum', 'drift', 'rollback-drift')) {
+    foreach ($scenario in @('success', 'rollback', 'hold', 'migration', 'interrupted', 'transient', 'starting', 'pending-probe', 'previous-probe', 'missing-app', 'bad-label', 'bad-image', 'second-mismatch', 'previous-running', 'adopt-pending', 'lookup-container', 'lookup-target', 'lookup-previous', 'lookup-rollback-schema', 'lookup-record-container', 'lookup-record-image-target', 'lookup-record-image-previous', 'lookup-record-db', 'lookup-record-health', 'rollback-persist', 'postcheck', 'rollback-postcheck', 'pending-start-timeout', 'baseline-checksum', 'drift', 'rollback-drift')) {
         $script:StateDirectory = Join-Path $temp $scenario
         $script:sim = @{ live = 'old'; running = $true; healthBroken = $false; rollbackBroken = $false; migrationBlocked = $false; infraBroken = $false; schemaDrift = $false; driftOnFailure = $false; starting = $false; probeBroken = $false; previousProbeBroken = $false; missingApp = $false; badLabel = $false; badImage = $false; structuralBroken = $false; breakOnRecheck = $false; afterReady = $false; recordChecking = $false; lookupFault = $null; failNextInfra = $false; failPostTarget = $false; failPostPrevious = $false }
         $env:APP_IMAGE = $null
@@ -249,7 +269,7 @@ try {
         if ($scenario -eq 'baseline-checksum') { $script:new.migrations[0].checksum = 999 }
         if ($scenario -eq 'drift') { $script:sim.schemaDrift = $true }
         if ($scenario -eq 'rollback-drift') { $script:sim.healthBroken = $true; $script:sim.driftOnFailure = $true }
-        if ($scenario -in @('interrupted', 'transient', 'starting', 'pending-probe', 'previous-probe', 'missing-app', 'bad-label', 'bad-image', 'second-mismatch', 'previous-running', 'adopt-pending', 'lookup-container', 'lookup-target', 'lookup-previous', 'lookup-rollback-schema', 'lookup-record-container', 'lookup-record-image-target', 'lookup-record-image-previous', 'lookup-record-db', 'lookup-record-health', 'pending-start-timeout')) {
+        if ($scenario -in @('interrupted', 'transient', 'starting', 'pending-probe', 'previous-probe', 'missing-app', 'bad-label', 'bad-image', 'second-mismatch', 'previous-running', 'adopt-pending', 'lookup-container', 'lookup-target', 'lookup-previous', 'lookup-rollback-schema', 'lookup-record-container', 'lookup-record-image-target', 'lookup-record-image-previous', 'lookup-record-db', 'lookup-record-health', 'rollback-persist', 'pending-start-timeout')) {
             $path = Join-Path $script:StateDirectory 'state.json'
             $s = Get-Content -Raw $path | ConvertFrom-Json -AsHashtable
             $s.pending = $script:new
@@ -275,6 +295,12 @@ try {
             if ($scenario -eq 'missing-app') { $script:sim.missingApp = $true }
             if ($scenario -eq 'previous-probe') { $script:sim.running = $true; $script:sim.previousProbeBroken = $true }
             if ($scenario -eq 'transient') { $script:sim.infraBroken = $true }
+            if ($scenario -eq 'rollback-persist') {
+                $script:sim.live = 'new'; $script:sim.running = $true; $script:sim.probeBroken = $true
+                $script:sim.lookupFault = 'rollback-schema'
+                $s.pendingSince = [DateTimeOffset]::UtcNow.AddMinutes(-11).ToUnixTimeSeconds()
+                Write-State $s
+            }
             if ($scenario -eq 'pending-probe') { $script:sim.live = 'new'; $script:sim.running = $true; $script:sim.probeBroken = $true }
             if ($scenario -in @('starting', 'pending-start-timeout')) { $script:sim.live = 'new'; $script:sim.running = $true; $script:sim.starting = $true }
         }
@@ -297,12 +323,24 @@ try {
                 $script:sim.infraBroken = $false
                 Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.running) 'Transient recovery failed'
             }
+            'rollback-persist' {
+                Assert-That ($result -eq 1 -and $state.pending -and $state.rollbackRequired -and
+                    @($state.quarantined | Where-Object { $_ -eq 'v1.1.0' }).Count -eq 1) 'Confirmed failure was not persisted'
+                $script:sim.probeBroken = $false
+                Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.live -eq 'old') 'Failed target was promoted'
+                $state = Get-Content -Raw (Join-Path $script:StateDirectory 'state.json') | ConvertFrom-Json -AsHashtable
+                Assert-That (-not $state.rollbackRequired -and -not $state.pending -and
+                    @($state.quarantined | Where-Object { $_ -eq 'v1.1.0' }).Count -eq 1) 'Rollback state was not cleared'
+            }
             'pending-start-timeout' {
                 Assert-That ($result -eq 1 -and $script:sim.live -eq 'old' -and 'v1.1.0' -in $state.quarantined -and -not $state.hold) 'Timed out startup was not rolled back'
             }
             { $_ -in @('postcheck', 'rollback-postcheck') } {
                 $expectedLive = if ($scenario -eq 'postcheck') { 'new' } else { 'old' }
-                Assert-That ($result -eq 1 -and $state.pending -and -not $state.hold -and $state.quarantined.Count -eq 0 -and $script:sim.live -eq $expectedLive) 'Postcheck outage caused rollback or hold'
+                $expectedQuarantine = if ($scenario -eq 'postcheck') { 0 } else { 1 }
+                Assert-That ([bool]$state['rollbackRequired'] -eq ($scenario -eq 'rollback-postcheck')) 'Rollback decision was not preserved'
+                Assert-That ($result -eq 1 -and $state.pending -and -not $state.hold -and
+                    $state.quarantined.Count -eq $expectedQuarantine -and $script:sim.live -eq $expectedLive) 'Postcheck outage caused incorrect state'
                 $script:sim.healthBroken = $false
                 $recovered = Invoke-Deployment 'Run' ''
                 if ($scenario -eq 'postcheck') {

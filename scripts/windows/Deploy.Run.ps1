@@ -45,6 +45,14 @@ function Assert-Recorded {
 }
 
 
+function Set-PendingRollback {
+    param($State, [string]$Reason)
+    $State['rollbackRequired'] = $true
+    $State['rollbackReason'] = $Reason
+    $State.quarantined = @(@($State.quarantined) + @('v' + $State.pending.version) | Select-Object -Unique)
+    Write-State $State
+}
+
 function Invoke-Deployment {
     param([string]$Action, [string]$Tag, [string]$TrustedSchemaHash)
     $stage = "startup"
@@ -102,7 +110,7 @@ function Invoke-Deployment {
             $stage = 'resume'
             Assert-AppRuntime
             Assert-Recorded $state.current $state.configHash $state.schemaHash
-            if ($state.pending) { $state.quarantined = @($state.quarantined) + @('v' + $state.pending.version) }
+            if ($state.pending) { $state.quarantined = @(@($state.quarantined) + @('v' + $state.pending.version) | Select-Object -Unique) }
             $state.pending = $null
             $state['rollbackRequired'] = $false
             $state['rollbackReason'] = $null
@@ -148,6 +156,16 @@ function Invoke-Deployment {
                 return 1
             }
             if ($state['rollbackRequired'] -and $app.Image -ceq $targetId) { $status = 'rollback-required' }
+            if (-not $state['rollbackRequired'] -and $app.Image -ceq $targetId -and
+                $status -in @('unhealthy', 'stopped', 'starting')) {
+                $reason = switch ($status) {
+                    'starting' { 'App startup timed out' }
+                    'stopped' { 'App stopped during deployment' }
+                    default { 'App health status is not UP' }
+                }
+                $recoveryReason = $reason
+                Set-PendingRollback $state $reason
+            }
             if ($status -eq 'healthy') {
                 $isTarget = $app.Image -ceq $targetId
                 $isPrevious = $app.Image -ceq $previousId
@@ -186,6 +204,8 @@ function Invoke-Deployment {
                             Write-Event 'deferred' $stage $target $reason
                             return 1
                         }
+                        if (Test-StructuralFailure $reason $expired) { throw }
+                        if ($expired) { Set-PendingRollback $state $reason }
                         try {
                             Assert-InfraIdentity $state.pendingInfra
                             Assert-Schema $state.schemaHash
@@ -229,10 +249,6 @@ function Invoke-Deployment {
             if (-not $state['rollbackRequired'] -and $status -eq 'starting') { $recoveryReason = 'App startup timed out' }
             elseif (-not $state['rollbackRequired'] -and $status -eq 'stopped') { $recoveryReason = 'App stopped during deployment' }
             elseif (-not $state['rollbackRequired'] -and $status -ne 'healthy') { $recoveryReason = 'App health status is not UP' }
-            if (-not $state['rollbackRequired']) {
-                $state['rollbackRequired'] = $true
-                $state['rollbackReason'] = $recoveryReason
-            }
             $stage = 'recover-previous'
             try {
                 Assert-InfraIdentity $state.pendingInfra
@@ -310,11 +326,7 @@ function Invoke-Deployment {
                 Write-Event 'deferred' $stage $target $failureReason
                 return 1
             }
-            if ($stage -eq 'verify') {
-                $state['rollbackRequired'] = $true
-                $state['rollbackReason'] = $failureReason
-                Write-State $state
-            }
+            if ($stage -eq 'verify') { Set-PendingRollback $state $failureReason }
             $stage = 'rollback'
             try {
                 Assert-InfraIdentity $state.pendingInfra
@@ -325,7 +337,7 @@ function Invoke-Deployment {
                 Set-App $state.current
                 Wait-App $state.current
                 Assert-InfraIdentity $state.pendingInfra
-                $state.quarantined = @($state.quarantined) + @($tag)
+                $state.quarantined = @(@($state.quarantined) + @($tag) | Select-Object -Unique)
                 $state.pending = $null
                 $state['rollbackRequired'] = $false
                 $state['rollbackReason'] = $null

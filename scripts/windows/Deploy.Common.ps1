@@ -52,9 +52,14 @@ function Invoke-Tool {
     return ($output -join [char]10)
 }
 
+function Assert-FirebasePath {
+    if ([string]::IsNullOrWhiteSpace($env:FIREBASE_CREDENTIALS_PATH) -or
+        -not (Test-Path -LiteralPath $env:FIREBASE_CREDENTIALS_PATH -PathType Leaf)) { throw 'Firebase path missing' }
+}
+
 function Initialize-AppRuntime {
+    Assert-FirebasePath
     if ($null -ne $script:AppRuntimeValues) { return }
-    if ([string]::IsNullOrWhiteSpace($env:FIREBASE_CREDENTIALS_PATH)) { throw 'Firebase path missing' }
     $keys = @($script:AppKeys) + @('GEMINI_API_KEY')
     $provider = Get-Variable -Name RuntimeProvider -Scope Script -ErrorAction SilentlyContinue
     if ($provider -and $provider.Value) {
@@ -111,6 +116,7 @@ function Invoke-Compose {
     if (-not $allowed) { throw 'Compose operation denied' }
     if ($command -in @('pull app', 'stop -t 120 app', 'up -d --no-deps --no-build --pull never app') -and
         $null -eq $script:AppRuntimeValues) { throw 'App runtime unavailable' }
+    if ($command -in @('stop -t 120 app', 'up -d --no-deps --no-build --pull never app')) { Assert-FirebasePath }
     $prefix = @('compose', '--project-name', 'pikume-prod', '--project-directory', $script:Root,
         '--env-file', (Join-Path $PSScriptRoot 'compose-variables.txt'), '-f', (Join-Path $script:Root 'docker-compose.prod.yml'))
     $temporary = @()
@@ -343,7 +349,8 @@ function Get-Hmac {
 }
 
 function Assert-AppDatabaseRead {
-    $db = Get-ServiceContainer 'prod-db'
+    param([string]$DatabaseId)
+    if ($DatabaseId -notmatch '^[a-f0-9]{64}$') { throw 'App database read failed' }
     # MySQL 옵션은 표준 입력으로만 전달한다.
     $escape = {
         param([string]$Value)
@@ -353,15 +360,15 @@ function Assert-AppDatabaseRead {
     $password = & $escape $env:PROD_DB_PASSWORD
     $options = '[client]' + [char]10 + 'user="' + $user + '"' + [char]10 + 'password="' + $password + '"' + [char]10
     try {
-        $result = $options | & docker exec -i $db.Id mysql --defaults-file=/dev/stdin -h prod-db -N -B piku_prod -e 'SELECT COUNT(*) FROM flyway_schema_history' 2>$null
+        $result = $options | & docker exec -i $DatabaseId mysql --defaults-file=/dev/stdin -h prod-db -N -B piku_prod -e 'SELECT COUNT(*) FROM flyway_schema_history' 2>$null
         if ($LASTEXITCODE -ne 0 -or ($result -join '').Trim() -notmatch '^[0-9]+$') { throw 'App database read failed' }
     } catch { throw 'App database read failed' }
 }
 
 function Assert-AppRuntime {
-    Assert-Infrastructure
+    $databaseId = Assert-Infrastructure -ReturnDatabaseId
     Initialize-AppRuntime
-    Assert-AppDatabaseRead
+    Assert-AppDatabaseRead $databaseId
     Assert-ObjectRead
 }
 
@@ -407,6 +414,7 @@ function Assert-ObjectRead {
 }
 
 function Assert-Infrastructure {
+    param([switch]$ReturnDatabaseId)
     $db = Get-ServiceContainer 'prod-db'
     $redis = Get-ServiceContainer 'redis'
     $minio = Get-ServiceContainer 'minio'
@@ -421,9 +429,13 @@ function Assert-Infrastructure {
     Assert-Mount $db '/var/lib/mysql' 'volume' $env:MYSQL_VOLUME_NAME
     Assert-Mount $redis '/data' 'volume' $env:REDIS_VOLUME_NAME
     Assert-Mount $minio '/data' 'bind' $env:MINIO_DATA_DIR
+    $bindings = @($minio.NetworkSettings.Ports['9000/tcp'])
+    if ($bindings.Count -ne 1 -or -not $bindings[0] -or
+        $bindings[0].HostIp -cne '127.0.0.1' -or $bindings[0].HostPort -cne '9000') { throw 'Unexpected infrastructure network' }
     $null = Invoke-Compose @('exec', '-T', 'prod-db', 'getent', 'hosts', 'prod-db', 'redis', 'minio')
     $pong = Invoke-Compose @('exec', '-T', 'redis', 'redis-cli', 'ping')
     if ($pong.Trim() -cne 'PONG') { throw 'Redis unavailable' }
+    if ($ReturnDatabaseId) { return $db.Id }
 }
 
 function Write-State {
