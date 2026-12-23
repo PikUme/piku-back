@@ -70,6 +70,14 @@ function Get-PendingGraceUntil {
     return [long]$State[$key]
 }
 
+function Set-PendingRollback {
+    param($State, [string]$Reason)
+    $State['rollbackRequired'] = $true
+    $State['rollbackReason'] = $Reason
+    $State.quarantined = @(@($State.quarantined) + @('v' + $State.pending.version) | Select-Object -Unique)
+    Write-State $State
+}
+
 
 function Invoke-Deployment {
     param([string]$Action, [string]$Tag, [string]$TrustedSchemaHash)
@@ -138,8 +146,9 @@ function Invoke-Deployment {
             Assert-RecordedInfrastructure $state.current $state.schemaHash
             $null = Confirm-AppRuntime $state.current $script:ExpectedRuntimeRevision
             Wait-App $state.current
-            if ($state.pending) { $state.quarantined = @($state.quarantined) + @('v' + $state.pending.version) }
+            if ($state.pending) { $state.quarantined = @(@($state.quarantined) + @('v' + $state.pending.version) | Select-Object -Unique) }
             $state.pending = $null
+            $state['rollbackRequired'] = $false
             $state.pendingInfra = $null
             $state.pendingSince = $null
             $state.hold = $false
@@ -151,7 +160,7 @@ function Invoke-Deployment {
         $stage = 'reconcile'
         if ($state.pending) {
             $target = $state.pending
-            $recoveryReason = 'Interrupted deployment'
+            $recoveryReason = if ($state['rollbackRequired'] -and $state['rollbackReason']) { $state['rollbackReason'] } else { 'Interrupted deployment' }
             if ($state.pendingSince -isnot [long] -and $state.pendingSince -isnot [int]) { throw 'Invalid pending timestamp' }
             $age = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$state.pendingSince
             if ($age -lt -60) { throw 'Invalid pending timestamp' }
@@ -163,8 +172,12 @@ function Invoke-Deployment {
                 Assert-Migrations $state.current -VerifiedBaseline
                 Assert-ReplacementTarget $state.current $target $state.configHash
                 $observedApp = Get-ServiceContainer 'app' -IncludeStopped
-                $grace = Get-PendingGraceUntil $state $observedApp $target $expired
-                $status = Wait-PendingReady $state.current $target -Expired:$expired -GraceUntil $grace
+                if ($state['rollbackRequired'] -and $observedApp.Image -ceq (Assert-Image $target)) {
+                    $status = 'rollback-required'
+                } else {
+                    $grace = Get-PendingGraceUntil $state $observedApp $target $expired
+                    $status = Wait-PendingReady $state.current $target -Expired:$expired -GraceUntil $grace
+                }
             } catch {
                 $reason = Get-FailureReason $_
                 if (Test-StructuralFailure $reason $expired) { throw }
@@ -222,6 +235,10 @@ function Invoke-Deployment {
                             Write-Event 'deferred' $stage $target $reason
                             return 1
                         }
+                        if (Test-StructuralFailure $reason $expired) { throw }
+                        if ($reason -like 'App verification timed out*' -or $reason -eq 'App health status is not UP') {
+                            Set-PendingRollback $state $verificationReason
+                        }
                         try {
                             Assert-InfraIdentity $state.pendingInfra
                             Assert-Schema $state.schemaHash
@@ -240,12 +257,13 @@ function Invoke-Deployment {
                         if (-not $expired) { Write-Event 'deferred' $stage $target $reason; return 1 }
                     }
                 }
-                if ($verified -and $isTarget) {
+                if ($verified -and $isTarget -and -not $state['rollbackRequired']) {
                     $inputValues = Get-RuntimeInput
                     if ($inputValues.Revision -cne $script:ExpectedRuntimeRevision) { throw 'Runtime revision changed' }
                     $state.current = $target
                     $state.configHash = $targetHash
                     $state.pending = $null
+                    $state['rollbackRequired'] = $false
                     $state.pendingInfra = $null
                     $state.pendingSince = $null
                     Write-State $state
@@ -253,8 +271,9 @@ function Invoke-Deployment {
                     return 0
                 }
                 if ($verified -and $isPrevious) {
-                    $state.quarantined = @($state.quarantined) + @('v' + $target.version)
+                    $state.quarantined = @(@($state.quarantined) + @('v' + $target.version) | Select-Object -Unique)
                     $state.pending = $null
+                    $state['rollbackRequired'] = $false
                     $state.pendingInfra = $null
                     $state.pendingSince = $null
                     Write-State $state
@@ -262,9 +281,12 @@ function Invoke-Deployment {
                     return 1
                 }
             }
-            if ($status -eq 'starting') { $recoveryReason = 'App startup timed out' }
-            elseif ($status -eq 'stopped') { $recoveryReason = 'App stopped during deployment' }
-            elseif ($status -ne 'healthy') { $recoveryReason = 'App health status is not UP' }
+            if (-not $state['rollbackRequired']) {
+                if ($status -eq 'starting') { $recoveryReason = 'App startup timed out' }
+                elseif ($status -eq 'stopped') { $recoveryReason = 'App stopped during deployment' }
+                elseif ($status -ne 'healthy') { $recoveryReason = 'App health status is not UP' }
+            }
+            if ($app.Image -ceq $targetId -and -not $state['rollbackRequired']) { Set-PendingRollback $state $recoveryReason }
             $stage = 'recover-previous'
             try {
                 Assert-InfraIdentity $state.pendingInfra
@@ -304,8 +326,9 @@ function Invoke-Deployment {
                 }
                 throw
             }
-            $state.quarantined = @($state.quarantined) + @('v' + $target.version)
+            $state.quarantined = @(@($state.quarantined) + @('v' + $target.version) | Select-Object -Unique)
             $state.pending = $null
+            $state['rollbackRequired'] = $false
             $state.pendingInfra = $null
             $state.pendingSince = $null
             Write-State $state
@@ -335,6 +358,8 @@ function Invoke-Deployment {
         $stage = 'replace'
         Assert-Schema $state.schemaHash
         $state.pending = $target
+        $state['rollbackRequired'] = $false
+        $state['rollbackReason'] = $null
         $state['pendingGraceUntil'] = $null
         $state['pendingPreviousGraceUntil'] = $null
         $state.pendingSince = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
@@ -352,6 +377,7 @@ function Invoke-Deployment {
                 Write-Event 'deferred' $stage $target $failureReason
                 return 1
             }
+            if ($stage -eq 'verify') { Set-PendingRollback $state $failureReason }
             $stage = 'rollback'
             try {
                 Assert-InfraIdentity $state.pendingInfra
@@ -362,8 +388,9 @@ function Invoke-Deployment {
                 Set-App $state.current
                 Wait-App $state.current
                 Assert-InfraIdentity $state.pendingInfra
-                $state.quarantined = @($state.quarantined) + @($tag)
+                $state.quarantined = @(@($state.quarantined) + @($tag) | Select-Object -Unique)
                 $state.pending = $null
+                $state['rollbackRequired'] = $false
                 $state.pendingInfra = $null
                 $state.pendingSince = $null
                 Write-State $state
@@ -385,6 +412,7 @@ function Invoke-Deployment {
         $state.current = $target
         $state.configHash = $targetHash
         $state.pending = $null
+        $state['rollbackRequired'] = $false
         $state.pendingInfra = $null
         $state.pendingSince = $null
         Write-State $state

@@ -21,6 +21,8 @@ $script:configMismatch = $false
 $script:candidateHealth = 'healthy'
 $script:previousHealth = 'healthy'
 $script:candidateStarted = [DateTimeOffset]::UtcNow.AddHours(-1)
+$script:failInfraAfterCandidateFailure = $false
+$script:pendingHealthFailure = $false
 function Confirm-AppRuntime {
     param($Manifest, [string]$ExpectedRevision, [switch]$Establish, [ref]$Delivered)
     if ($null -ne $Delivered) { $Delivered.Value = $false }
@@ -158,6 +160,7 @@ function Get-ServiceContainer {
 }
 function Assert-App {
     param($Manifest, [switch]$Proxied)
+    if ($script:pendingHealthFailure -and $Manifest.version -eq '1.1.0') { throw 'App health status is not UP' }
     if ($script:sim.recordChecking -and $script:sim.lookupFault -eq 'record-health') {
         $script:sim.lookupFault = $null; $script:sim.recordChecking = $false; $script:sim.afterReady = $false
         throw 'docker failed'
@@ -221,6 +224,10 @@ function Wait-App {
         throw 'App verification timed out'
     }
     if ($script:sim.healthBroken -and $Manifest.version -eq '1.1.0') {
+        if ($script:failInfraAfterCandidateFailure) {
+            $script:sim.failNextInfra = $true
+            $script:failInfraAfterCandidateFailure = $false
+        }
         if ($script:sim.driftOnFailure) { $script:sim.schemaDrift = $true }
         throw 'App verification timed out'
     }
@@ -300,7 +307,12 @@ try {
             }
             { $_ -in @('postcheck', 'rollback-postcheck') } {
                 $expectedLive = if ($scenario -eq 'postcheck') { 'new' } else { 'old' }
-                Assert-That ($result -eq 1 -and $state.pending -and -not $state.hold -and $state.quarantined.Count -eq 0 -and $script:sim.live -eq $expectedLive) 'Postcheck outage caused rollback or hold'
+                Assert-That ($result -eq 1 -and $state.pending -and -not $state.hold -and $script:sim.live -eq $expectedLive) 'Postcheck outage caused hold'
+                if ($scenario -eq 'postcheck') {
+                    Assert-That ($state.quarantined.Count -eq 0 -and -not $state['rollbackRequired']) 'Postcheck outage required rollback'
+                } else {
+                    Assert-That ($state['rollbackRequired'] -and 'v1.1.0' -in $state.quarantined) 'Rollback decision was lost'
+                }
                 $script:sim.healthBroken = $false
                 $recovered = Invoke-Deployment 'Run' ''
                 if ($scenario -eq 'postcheck') {
@@ -387,6 +399,41 @@ try {
             'interrupted' { Assert-That ($result -eq 1 -and $script:sim.running -and $script:sim.live -eq 'old' -and 'v1.1.0' -in $state.quarantined) 'Interrupted recovery failed' }
         }
     }
+    $script:StateDirectory = Join-Path $temp 'rollback-record'
+    foreach ($key in @($script:sim.Keys)) {
+        if ($script:sim[$key] -is [bool]) { $script:sim[$key] = $false }
+    }
+    $script:sim.live = 'old'
+    $script:sim.running = $true
+    Assert-That ((Invoke-Deployment 'Initialize' 'v1.0.0' ('a' * 64)) -eq 0) 'Rollback test initialization failed'
+    $script:sim.healthBroken = $true
+    $script:failInfraAfterCandidateFailure = $true
+    Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.live -eq 'new') 'Rollback outage did not defer'
+    $rollbackPath = Join-Path $script:StateDirectory 'state.json'
+    $record = Get-Content -LiteralPath $rollbackPath -Raw | ConvertFrom-Json -AsHashtable
+    Assert-That ($record.rollbackRequired -and $record.pending -and $record.current.version -eq '1.0.0' -and
+        @($record.quarantined | Where-Object { $_ -eq 'v1.1.0' }).Count -eq 1) 'Confirmed failure was not recorded'
+    $script:sim.healthBroken = $false
+    $calls = $script:runtimeCalls
+    Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.live -eq 'old' -and $script:runtimeCalls -eq $calls) 'Recovered candidate was promoted or queried'
+    $record = Get-Content -LiteralPath $rollbackPath -Raw | ConvertFrom-Json -AsHashtable
+    Assert-That (-not $record.pending -and -not $record.rollbackRequired -and
+        @($record.quarantined | Where-Object { $_ -eq 'v1.1.0' }).Count -eq 1) 'Rollback record was not cleared'
+    $record.pending = $script:new
+    $record.pendingInfra = 'db,redis,minio'
+    $record.pendingSince = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $record['rollbackRequired'] = $false
+    Write-State $record
+    $script:sim.live = 'new'
+    $script:sim.healthBroken = $true
+    $script:pendingHealthFailure = $true
+    $script:failInfraAfterCandidateFailure = $true
+    Assert-That ((Invoke-Deployment 'Run' '') -eq 1) 'Pending failure did not defer'
+    $record = Get-Content -LiteralPath $rollbackPath -Raw | ConvertFrom-Json -AsHashtable
+    Assert-That ($record.rollbackRequired -and $record.pending) 'Pending failure was not recorded'
+    $script:pendingHealthFailure = $false
+    $script:sim.healthBroken = $false
+    Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.live -eq 'old') 'Pending failure was promoted'
     $script:StateDirectory = Join-Path $temp 'compatibility'
     foreach ($key in @($script:sim.Keys)) {
         if ($script:sim[$key] -is [bool]) { $script:sim[$key] = $false }
