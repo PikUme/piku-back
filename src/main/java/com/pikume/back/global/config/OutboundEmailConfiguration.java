@@ -20,7 +20,7 @@ class OutboundEmailConfiguration {
 
 	@Bean
 	@Profile("prod")
-	ResendEmailAdapter resendEmailAdapter(@Value("${outbound-email.api-key:}") String apiKey) {
+	ResendEmailAdapter resendEmailAdapter(@Value("#{@environment.getProperty('outbound-email.api-key', '')}") String apiKey) {
 		return new ResendEmailAdapter(OutboundEmailClientFactory.create(RESEND_URL, apiKey));
 	}
 }
