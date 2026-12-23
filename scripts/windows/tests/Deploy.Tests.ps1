@@ -38,6 +38,12 @@ try {
     Assert-That ($script:providerCalls -eq 1) 'Runtime must be reused within one deployment'
     Assert-That ([string]::IsNullOrEmpty($env:GEMINI_API_KEY)) 'Optional value must not be inherited'
     Assert-That ($env:PROD_DB_USERNAME -ceq 'fixture-value') 'Runtime must be passed to Compose'
+    Push-Location $fixtureDirectory
+    try {
+        $env:FIREBASE_CREDENTIALS_PATH = 'fixture.txt'
+        Assert-Throws { Assert-FirebasePath }
+    } finally { Pop-Location }
+    $env:FIREBASE_CREDENTIALS_PATH = $fixtureFile
     $script:toolCalls = 0
     function Invoke-Tool { $script:toolCalls++; return 'unexpected' }
     foreach ($invalidPath in @((Join-Path $fixtureDirectory 'missing.txt'), $fixtureDirectory)) {
@@ -64,6 +70,36 @@ try {
     Clear-AppRuntime
     $script:RuntimeProvider = $null
     Remove-Item -LiteralPath $fixtureDirectory -Recurse -Force
+}
+
+$savedHash = (Get-Command Get-AppConfigHash).ScriptBlock
+$savedContainer = (Get-Command Get-ServiceContainer).ScriptBlock
+$savedImage = (Get-Command Assert-Image).ScriptBlock
+try {
+    $script:previousHash = 'recorded-hash'
+    $script:containerCalls = 0
+    function Get-AppConfigHash {
+        param([string]$Reference)
+        if ($Reference.EndsWith('@old')) { return $script:previousHash }
+        return 'target-hash'
+    }
+    function Get-ServiceContainer {
+        $script:containerCalls++
+        return @{ Image = 'new'; Config = @{ Labels = @{ 'com.docker.compose.config-hash' = 'target-hash' } } }
+    }
+    function Assert-Image { param($Manifest) return $Manifest.digest }
+    $previous = @{ digest = 'old' }
+    $target = @{ digest = 'new' }
+    Assert-ReplacementTarget $previous $target 'recorded-hash'
+    $script:containerCalls = 0
+    $script:previousHash = 'changed-hash'
+    try { Assert-ReplacementTarget $previous $target 'recorded-hash'; throw 'Expected failure' }
+    catch { Assert-That ($_.Exception.Message -ceq 'Recorded configuration changed') 'Changed baseline must block promotion' }
+    Assert-That ($script:containerCalls -eq 0) 'Baseline must be checked before target inspection'
+} finally {
+    Set-Item Function:Get-AppConfigHash -Value $savedHash
+    Set-Item Function:Get-ServiceContainer -Value $savedContainer
+    Set-Item Function:Assert-Image -Value $savedImage
 }
 
 function Invoke-Compose {

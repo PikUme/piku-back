@@ -54,6 +54,7 @@ function Invoke-Tool {
 
 function Assert-FirebasePath {
     if ([string]::IsNullOrWhiteSpace($env:FIREBASE_CREDENTIALS_PATH) -or
+        -not [IO.Path]::IsPathFullyQualified($env:FIREBASE_CREDENTIALS_PATH) -or
         -not (Test-Path -LiteralPath $env:FIREBASE_CREDENTIALS_PATH -PathType Leaf)) { throw 'Firebase path missing' }
 }
 
@@ -472,6 +473,7 @@ function Set-App {
 
 function Assert-ReplacementTarget {
     param($Previous, $Target, [string]$PreviousHash)
+    if ((Get-AppConfigHash (Get-ImageReference $Previous)) -cne $PreviousHash) { throw 'Recorded configuration changed' }
     $app = Get-ServiceContainer 'app' -IncludeStopped
     $previousId = Assert-Image $Previous
     $targetId = Assert-Image $Target
