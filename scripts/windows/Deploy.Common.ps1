@@ -21,7 +21,7 @@ function Get-FailureReason {
         'Unexpected infrastructure network', 'Unexpected infrastructure image', 'Redis unavailable',
         'Object read failed', 'Probe object is empty', 'Migration changes require maintenance',
         'Unexpected Flyway history', 'App image or health mismatch', 'Proxied API unavailable',
-        'Proxied API response invalid', 'App verification timed out', 'Recorded configuration changed',
+        'Proxied API response invalid', 'Deployment probe mismatch', 'App verification timed out', 'Recorded configuration changed',
         'Running configuration changed', 'Infrastructure containers changed', 'Unknown app configuration',
         'Release does not descend from deployed commit', 'Configuration changed', 'Schema fingerprint changed', 'Schema fingerprint unavailable',
         'App health status is not UP', 'App health status missing', 'Previous app verification timed out', 'App health unavailable',
@@ -186,12 +186,36 @@ function Assert-App {
         if (-not $health -or $health.status -cne 'UP') { throw 'App health status is not UP' }
     }
     if ($Proxied) {
-        $uri = 'https://api.pikume.com/api/characters/fixed?deploymentProbe=' + [guid]::NewGuid().ToString('N')
+        $target = Get-TrustedAppTarget $Manifest
+        $nonce = [guid]::NewGuid().ToString('N')
+        $port = if ([string]::IsNullOrEmpty($env:SERVER_PORT)) { '8080' } else { $env:SERVER_PORT }
+        if ($port -cnotmatch '^[0-9]{1,5}$' -or [int]$port -lt 1 -or [int]$port -gt 65535) { throw 'Deployment probe mismatch' }
+        $path = '/api/characters/fixed?deploymentProbe=' + $nonce
+        Assert-SameRuntimeTarget $Manifest $target
+        try {
+            $localHeaders = Invoke-Tool docker @('exec', $target.Id, 'curl', '-q', '--silent', '--show-error', '--fail',
+                '--max-time', '15', '--max-redirs', '0', '--no-location', '--noproxy', '*', '--http1.1',
+                '--dump-header', '-', '--output', '/dev/null', "http://127.0.0.1:$port$path")
+        } catch { throw 'Deployment probe mismatch' }
+        $statuses = [regex]::Matches($localHeaders, '(?m)^HTTP/[^\s]+[ \t]+([^\r\n]+)\r?$')
+        $headers = [regex]::Matches($localHeaders, '(?im)^X-Deployment-Probe:[^\r\n]*')
+        if ($statuses.Count -ne 1 -or $statuses[0].Groups[1].Value -notmatch '^200(?:[ \t]|$)' -or $headers.Count -ne 1) {
+            throw 'Deployment probe mismatch'
+        }
+        $probeMatch = [regex]::Match($headers[0].Value, '^(?i:X-Deployment-Probe):[ \t]*([a-f0-9]{64})[ \t]*$')
+        if (-not $probeMatch.Success) { throw 'Deployment probe mismatch' }
+        $localProbe = $probeMatch.Groups[1].Value
+        $uri = 'https://api.pikume.com' + $path
         try { $response = Invoke-WebRequest -Uri $uri -Headers @{ 'Cache-Control' = 'no-cache' } -TimeoutSec 15 -MaximumRedirection 0 }
         catch { throw 'Proxied API unavailable' }
         if ($response.StatusCode -ne 200 -or $response.Headers['Content-Type'] -notmatch '^application/json(?:;|$)') { throw 'Proxied API unavailable' }
         $characters = $response.Content | ConvertFrom-Json -NoEnumerate
         if ($characters -isnot [array]) { throw 'Proxied API response invalid' }
+        $proxyHeaders = @($response.Headers['X-Deployment-Probe'])
+        if ($proxyHeaders.Count -ne 1 -or $proxyHeaders[0] -cnotmatch '^[a-f0-9]{64}$' -or $proxyHeaders[0] -cne $localProbe) {
+            throw 'Deployment probe mismatch'
+        }
+        Assert-SameRuntimeTarget $Manifest $target
     }
 }
 

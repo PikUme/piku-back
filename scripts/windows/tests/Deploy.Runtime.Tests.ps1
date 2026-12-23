@@ -56,6 +56,10 @@ foreach ($networks in @(@{}, @{ other = @{} }, @{ 'pikume-prod_default' = @{}; o
     $script:networkApp.NetworkSettings.Networks = $networks
     Assert-Failure { Get-TrustedAppTarget @{} } 'Runtime target invalid'
 }
+$script:networkApp.NetworkSettings.Networks = @{ 'pikume-prod_default' = @{} }
+$script:networkApp.Config.Labels['com.docker.compose.config-hash'] = 'changed'
+Assert-Failure { Get-TrustedAppTarget @{} } 'Runtime target invalid'
+$script:networkApp.Config.Labels['com.docker.compose.config-hash'] = 'hash'
 
 $script:providerCalls = 0
 $script:values = New-TestInput
@@ -202,5 +206,48 @@ try {
     Assert-That ($script:composeCalls -eq 8) 'Denied command executed'
 } finally {
     foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+}
+# 실제 앱 검증 함수를 사용하고 Docker와 프록시 응답만 대체한다.
+function Confirm-AppRuntime { param($Manifest, $Revision) return $Revision }
+function Assert-Image { param($Manifest) return 'image' }
+function Get-ServiceContainer {
+    param($Service)
+    return @{ Image = 'image'; State = @{ Health = @{ Status = 'healthy' } } }
+}
+function Invoke-Compose { param([string[]]$Arguments) return '{"status":"UP"}' }
+function Get-TrustedAppTarget {
+    param($Manifest)
+    $script:probeTargetCalls++
+    $started = if ($script:probeCase -eq 'restart' -and $script:probeTargetCalls -ge 3) { 'second' } else { 'first' }
+    $id = if ($script:probeCase -eq 'replaced' -and $script:probeTargetCalls -ge 3) { 'd' * 64 } else { 'b' * 64 }
+    return @{ Id = $id; StartedAt = $started }
+}
+function Invoke-Tool {
+    param([string]$Tool, [string[]]$Arguments)
+    Assert-That ($Tool -ceq 'docker' -and $Arguments[0] -ceq 'exec' -and $Arguments[1] -ceq ('b' * 64) -and
+        $Arguments[2] -ceq 'curl' -and $Arguments -ccontains '--max-time' -and $Arguments -ccontains '--no-location' -and
+        $Arguments -cnotcontains 'sh') 'Unsafe local probe'
+    $script:localUri = $Arguments[-1]
+    $header = 'X-Deployment-Probe: ' + ('c' * 64)
+    if ($script:probeCase -eq 'local-missing') { $header = '' }
+    if ($script:probeCase -eq 'local-duplicate') { $header += "`n" + $header }
+    return "HTTP/1.1 200 OK`n$header`n"
+}
+function Invoke-WebRequest {
+    param($Uri, $Headers, $TimeoutSec, $MaximumRedirection)
+    $nonce = [regex]::Match($Uri, 'deploymentProbe=([a-f0-9]{32})$').Groups[1].Value
+    Assert-That ($nonce.Length -eq 32 -and $script:localUri.EndsWith('deploymentProbe=' + $nonce) -and
+        $MaximumRedirection -eq 0 -and $TimeoutSec -eq 15) 'Probe nonce or limits differ'
+    $headers = @{ 'Content-Type' = 'application/json'; 'X-Deployment-Probe' = ('c' * 64) }
+    if ($script:probeCase -eq 'proxy-missing') { $headers.Remove('X-Deployment-Probe') }
+    if ($script:probeCase -eq 'mismatch') { $headers['X-Deployment-Probe'] = 'd' * 64 }
+    if ($script:probeCase -eq 'proxy-duplicate') { $headers['X-Deployment-Probe'] = @(('c' * 64), ('c' * 64)) }
+    return @{ StatusCode = 200; Headers = $headers; Content = '[]' }
+}
+foreach ($script:probeCase in @('match', 'local-missing', 'local-duplicate', 'proxy-missing', 'proxy-duplicate', 'mismatch', 'restart', 'replaced')) {
+    $script:probeTargetCalls = 0
+    if ($script:probeCase -eq 'match') { Assert-App @{} -Proxied }
+    elseif ($script:probeCase -in @('restart', 'replaced')) { Assert-Failure { Assert-App @{} -Proxied } 'Runtime target invalid' }
+    else { Assert-Failure { Assert-App @{} -Proxied } 'Deployment probe mismatch' }
 }
 Write-Host 'Runtime input mock checks passed'

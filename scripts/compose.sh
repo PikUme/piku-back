@@ -40,9 +40,21 @@ run_compose() {
         "$@"
       ;;
     prod)
-      docker compose \
-        -f docker-compose.prod.yml \
-        "$@"
+      case "${1:-}" in
+        ps | logs)
+          # 조회 전용 보간값은 Compose 자식 프로세스에만 전달한다.
+          MYSQL_ROOT_PASSWORD=unused-compose-readonly \
+            MINIO_ROOT_USER=unused-compose-readonly \
+            MINIO_ROOT_PASSWORD=unused-compose-readonly \
+            APP_IMAGE="${APP_IMAGE:-example.invalid/piku-back@sha256:0000000000000000000000000000000000000000000000000000000000000000}" \
+            docker compose --env-file scripts/windows/compose-variables.txt \
+              -f docker-compose.prod.yml "$@"
+          ;;
+        *)
+          printf 'Production operation is disabled in this helper.\n' >&2
+          return 2
+          ;;
+      esac
       ;;
     monitor)
       docker compose \

@@ -63,6 +63,29 @@ def healthy():
             return False
     return True
 
+def probe(nonce):
+    url = "http://127.0.0.1:8080/api/characters/fixed"
+    ordinary = docker("exec", app, "curl", "-fsS", "-D", "-", url).stdout
+    response = docker("exec", app, "curl", "-fsS", "-D", "-", url + "?deploymentProbe=" + nonce).stdout
+
+    def parts(data):
+        head, body = data.split(b"\r\n\r\n", 1)
+        headers = {}
+        for line in head.split(b"\r\n")[1:]:
+            if b":" in line:
+                name, value = line.split(b":", 1)
+                headers[name.lower()] = value.strip()
+        return headers, json.loads(body)
+
+    normal_headers, normal_body = parts(ordinary)
+    probe_headers, probe_body = parts(response)
+    assert b"x-deployment-probe" not in normal_headers
+    assert isinstance(normal_body, list) and probe_body == normal_body
+    value = probe_headers[b"x-deployment-probe"]
+    assert len(value) == 64 and all(c in b"0123456789abcdef" for c in value)
+    assert b"no-store" in probe_headers[b"cache-control"].lower()
+    return value
+
 def encoded(values):
     return json.dumps(values, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
@@ -135,6 +158,9 @@ try:
     wait_until(lambda: status() == values["RUNTIME_REVISION"], 60)
     assert send(encoded(values), required=False).returncode != 0
     wait_until(healthy, 240)
+    stage = "deployment probe"
+    nonce = secrets.token_hex(16)
+    previous_probe = probe(nonce)
     stage = "database check"
     send(encoded(values), "check")
     denied = dict(values, PROD_DB_USERNAME="missing_" + secrets.token_hex(8))
@@ -148,6 +174,8 @@ try:
     send(encoded(values))
     wait_until(healthy, 240)
     assert status() == values["RUNTIME_REVISION"]
+    stage = "restarted deployment probe"
+    assert probe(nonce) != previous_probe
     stage = "disclosure checks"
     inspect = docker("inspect", app).stdout
     log_result = docker("logs", app)

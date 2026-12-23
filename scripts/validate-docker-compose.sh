@@ -390,6 +390,14 @@ validate_compose_runner() {
 
   cat > "$compose_runner_bin_dir/docker" <<'EOF'
 #!/bin/sh
+case "$*" in
+  *" -f docker-compose.prod.yml ps"* | *" -f docker-compose.prod.yml logs"*)
+    [ "$MYSQL_ROOT_PASSWORD" = unused-compose-readonly ] &&
+      [ "$MINIO_ROOT_USER" = unused-compose-readonly ] &&
+      [ "$MINIO_ROOT_PASSWORD" = unused-compose-readonly ] &&
+      [ -n "$APP_IMAGE" ] || exit 1
+    ;;
+esac
 printf '%s\n' "$*" >> "$COMPOSE_RUNNER_OUTPUT"
 
 case "$*" in
@@ -412,8 +420,12 @@ compose -f docker-compose.dev.yml -f docker-compose.infra.yml up -d --build" \
     dev up
   assert_compose_runner_command \
     "prod ps" \
-    "compose -f docker-compose.prod.yml ps" \
+    "compose --env-file scripts/windows/compose-variables.txt -f docker-compose.prod.yml ps" \
     prod ps
+  assert_compose_runner_command \
+    "prod logs" \
+    "compose --env-file scripts/windows/compose-variables.txt -f docker-compose.prod.yml logs -f app" \
+    prod logs app
   assert_compose_runner_failure \
     "prod up" \
     "Production up is disabled" \

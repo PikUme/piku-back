@@ -3,6 +3,8 @@ package com.pikume.back.runtime;
 import com.google.auth.oauth2.ServiceAccountCredentials;
 import com.pikume.back.PikuBackApplication;
 import org.springframework.boot.SpringApplication;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
+import org.springframework.core.Ordered;
 import org.springframework.core.env.MapPropertySource;
 
 import java.sql.DriverManager;
@@ -19,8 +21,14 @@ public final class RuntimeApplication {
         redactions = redactions(input);
         settings = input;
         SpringApplication application = new SpringApplication(PikuBackApplication.class);
-        application.addInitializers(context -> context.getEnvironment().getPropertySources()
-                .addFirst(new MapPropertySource("runtimeInput", properties(input))));
+        application.addInitializers(context -> {
+            context.getEnvironment().getPropertySources()
+                    .addFirst(new MapPropertySource("runtimeInput", properties(input)));
+            var probe = new FilterRegistrationBean<>(new DeploymentProbeFilter());
+            probe.addUrlPatterns("/api/characters/fixed");
+            probe.setOrder(Ordered.HIGHEST_PRECEDENCE);
+            context.getBeanFactory().registerSingleton("deploymentProbeFilter", probe);
+        });
         application.run();
     }
 
@@ -41,7 +49,20 @@ public final class RuntimeApplication {
     }
 
     private static String escape(String value) {
-        return value.replace("${", "\\${");
+        StringBuilder result = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            if (value.startsWith("${", i)) {
+                int depth = 1;
+                int end = i + 2;
+                for (; end < value.length() && depth > 0; end++) {
+                    if (value.charAt(end) == '{') depth++;
+                    else if (value.charAt(end) == '}') depth--;
+                }
+                if (depth == 0) result.append('\\');
+            }
+            result.append(value.charAt(i));
+        }
+        return result.toString();
     }
 
     public static boolean hasRuntimeCredentials() {

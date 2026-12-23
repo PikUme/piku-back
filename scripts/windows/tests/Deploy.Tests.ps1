@@ -9,6 +9,7 @@ Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot '../Deploy.Runtime.ps1')
 . (Join-Path $PSScriptRoot '../Deploy.Run.ps1')
 $script:realWaitPendingReady = ${function:Wait-PendingReady}
+$script:realConfirmAppRuntime = ${function:Confirm-AppRuntime}
 $script:ExpectedRuntimeRevision = 'a' * 64
 $script:RuntimeInput = $null
 $script:RuntimeProvider = $null
@@ -479,6 +480,7 @@ try {
     $actual.pendingInfra = 'db,redis,minio'
     $actual.pendingSince = [DateTimeOffset]::UtcNow.AddMinutes(-20).ToUnixTimeSeconds()
     $actual['pendingGraceUntil'] = $null
+    $actual['pendingPreviousGraceUntil'] = $null
     Write-State $actual
     $script:sim.live = 'old'
     $script:previousHealth = 'unhealthy'
@@ -486,14 +488,14 @@ try {
     $script:previousRuntimeFailure = $true
     Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.live -eq 'old') 'Restarted previous app was replaced'
     $actual = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
-    $previousGrace = $actual.pendingGraceUntil
+    $previousGrace = $actual.pendingPreviousGraceUntil
     Assert-That (-not $actual.hold -and $previousGrace -gt [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) 'Previous startup did not receive grace'
     $script:previousRuntimeFailure = $false
     $script:candidateStarted = [DateTimeOffset]::UtcNow.AddSeconds(1)
     Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.live -eq 'old') 'Previous startup was interrupted'
     $actual = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
-    Assert-That ($actual.pendingGraceUntil -eq $previousGrace -and -not $actual.hold) 'Restart extended previous startup grace'
-    $actual.pendingGraceUntil = [DateTimeOffset]::UtcNow.AddSeconds(-1).ToUnixTimeSeconds()
+    Assert-That ($actual.pendingPreviousGraceUntil -eq $previousGrace -and -not $actual.hold) 'Restart extended previous startup grace'
+    $actual.pendingPreviousGraceUntil = [DateTimeOffset]::UtcNow.AddSeconds(-1).ToUnixTimeSeconds()
     Write-State $actual
     $script:previousRuntimeFailure = $true
     Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.live -eq 'old') 'Unhealthy previous app was replaced'
@@ -503,12 +505,40 @@ try {
     $script:previousHealth = 'healthy'
     $script:previousRuntimeFailure = $false
     $script:sim.live = 'new'
+    $actual['pendingGraceUntil'] = [DateTimeOffset]::UtcNow.AddSeconds(-1).ToUnixTimeSeconds()
     Write-State $actual
     $script:sim.rollbackBroken = $true
     Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.live -eq 'new') 'Broken rollback unexpectedly replaced app'
     $actual = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
     Assert-That ($actual.hold -and $actual.pending) 'Broken rollback did not hold'
     $script:sim.rollbackBroken = $false
+    $actual.hold = $false
+    $actual['pendingGraceUntil'] = [DateTimeOffset]::UtcNow.AddSeconds(-1).ToUnixTimeSeconds()
+    $actual['pendingPreviousGraceUntil'] = $null
+    Write-State $actual
+    $script:sim.live = 'old'
+    $script:previousHealth = 'unhealthy'
+    $script:candidateStarted = [DateTimeOffset]::UtcNow
+    $script:wireStatus = 'WAITING'
+    $script:sent = 0
+    function Get-TrustedAppTarget {
+        param($Manifest)
+        return @{ Id = 'b' * 64; StartedAt = $script:candidateStarted }
+    }
+    function Invoke-RuntimeCommand {
+        param([string]$ContainerId, [string]$Command, [string]$Json)
+        if ($Command -eq 'status') { return $script:wireStatus }
+        if ($Command -eq 'send') { $script:sent++; $script:wireStatus = 'a' * 64; return }
+        throw 'Unexpected runtime command'
+    }
+    Set-Item -Path Function:Confirm-AppRuntime -Value $script:realConfirmAppRuntime
+    Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.live -eq 'old' -and $script:sent -eq 1) 'Previous app was not given fresh input after rollback interruption'
+    $actual = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+    Assert-That (-not $actual.hold -and $actual.pendingPreviousGraceUntil -gt [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) 'Previous grace reused the expired target deadline'
+    $script:previousHealth = 'healthy'
+    Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.live -eq 'old' -and $script:sent -eq 1) 'Previous app did not recover'
+    $actual = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+    Assert-That (-not $actual.pending -and -not $actual.hold -and 'v1.1.0' -in $actual.quarantined) 'Interrupted rollback was not reconciled'
 } finally { Remove-Item -LiteralPath $temp -Recurse -Force }
 Write-Host 'Windows deployment mock checks passed'
 

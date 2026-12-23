@@ -53,6 +53,23 @@ function Assert-Recorded {
     Assert-App $Manifest -Proxied
 }
 
+function Get-PendingGraceUntil {
+    param($State, $App, $Target, [bool]$Expired)
+    $key = if ($App.Image -ceq (Assert-Image $Target)) { 'pendingGraceUntil' }
+        elseif ($App.Image -ceq (Assert-Image $State.current)) { 'pendingPreviousGraceUntil' }
+        else { throw 'Unknown app configuration' }
+    if ($Expired -and $App.State.Running -and $App.State.ContainsKey('Health') -and $App.State.Health -and
+        $App.State.Health.ContainsKey('Status') -and $App.State.Health.Status -ne 'healthy' -and -not $State[$key]) {
+        try { $started = ([DateTimeOffset]$App.State.StartedAt).ToUnixTimeSeconds() }
+        catch { throw 'Runtime target invalid' }
+        $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        if ($started -gt ($now + 60)) { throw 'Runtime target invalid' }
+        $State[$key] = [Math]::Min([long]($started + 600), [long]($now + 600))
+        Write-State $State
+    }
+    return [long]$State[$key]
+}
+
 
 function Invoke-Deployment {
     param([string]$Action, [string]$Tag, [string]$TrustedSchemaHash)
@@ -146,17 +163,8 @@ function Invoke-Deployment {
                 Assert-Migrations $state.current -VerifiedBaseline
                 Assert-ReplacementTarget $state.current $target $state.configHash
                 $observedApp = Get-ServiceContainer 'app' -IncludeStopped
-                if ($expired -and $observedApp.State.Running -and
-                    $observedApp.Image -cin @((Assert-Image $target), (Assert-Image $state.current)) -and
-                    $observedApp.State.Health.Status -ne 'healthy' -and -not $state['pendingGraceUntil']) {
-                    try { $started = ([DateTimeOffset]$observedApp.State.StartedAt).ToUnixTimeSeconds() }
-                    catch { throw 'Runtime target invalid' }
-                    $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-                    if ($started -gt ($now + 60)) { throw 'Runtime target invalid' }
-                    $state['pendingGraceUntil'] = [Math]::Min([long]($started + 600), [long]($now + 600))
-                    Write-State $state
-                }
-                $status = Wait-PendingReady $state.current $target -Expired:$expired -GraceUntil $state['pendingGraceUntil']
+                $grace = Get-PendingGraceUntil $state $observedApp $target $expired
+                $status = Wait-PendingReady $state.current $target -Expired:$expired -GraceUntil $grace
             } catch {
                 $reason = Get-FailureReason $_
                 if (Test-StructuralFailure $reason $expired) { throw }
@@ -219,7 +227,9 @@ function Invoke-Deployment {
                             Assert-Schema $state.schemaHash
                             Assert-Migrations $state.current -VerifiedBaseline
                             Assert-ReplacementTarget $state.current $target $state.configHash
-                            $status = Wait-PendingReady $state.current $target -Expired:$expired -GraceUntil $state['pendingGraceUntil']
+                            $recheckApp = Get-ServiceContainer 'app' -IncludeStopped
+                            $grace = Get-PendingGraceUntil $state $recheckApp $target $expired
+                            $status = Wait-PendingReady $state.current $target -Expired:$expired -GraceUntil $grace
                         } catch {
                             $recheckReason = Get-FailureReason $_
                             if (Test-StructuralFailure $recheckReason $expired) { throw }
@@ -324,6 +334,7 @@ function Invoke-Deployment {
         Assert-Schema $state.schemaHash
         $state.pending = $target
         $state['pendingGraceUntil'] = $null
+        $state['pendingPreviousGraceUntil'] = $null
         $state.pendingSince = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
         $state.pendingInfra = Get-InfraIdentity
         Write-State $state

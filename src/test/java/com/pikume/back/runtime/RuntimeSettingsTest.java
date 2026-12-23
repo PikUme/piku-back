@@ -28,16 +28,24 @@ class RuntimeSettingsTest {
     }
 
     @Test
-    void springPreservesLiteralPlaceholderAndBackslash() throws Exception {
+    void springPreservesLiteralPlaceholdersAndBackslashes() throws Exception {
         Map<String, String> input = fixture();
-        String value = "value " + (char) 92 + (char) 36 + "{literal} " + (char) 92 + " end";
-        input.put("PROD_DB_PASSWORD", value);
-        RuntimeSettings settings = RuntimeSettings.parse(json.writeValueAsBytes(input));
-        var environment = new org.springframework.core.env.StandardEnvironment();
-        environment.getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource(
-                "input", RuntimeApplication.properties(settings)));
+        String dollar = Character.toString(36);
+        String slash = Character.toString(92);
+        for (String value : new String[]{"before" + dollar + "{after",
+                dollar + "{missing}", dollar + "{a:{b}}", slash + dollar + "{missing}",
+                slash + slash + dollar + "{missing}", dollar + "{a" + dollar + "{b}}",
+                dollar + "{a" + dollar + "{b}", "plain " + slash + " text"}) {
+            input.put("PROD_DB_PASSWORD", value);
+            RuntimeSettings settings = RuntimeSettings.parse(json.writeValueAsBytes(input));
+            var environment = new org.springframework.core.env.StandardEnvironment();
+            environment.getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource(
+                    "input", RuntimeApplication.properties(settings)));
 
-        assertThat(environment.getProperty("spring.datasource.password")).isEqualTo(value);
+            assertThat(environment.getProperty("spring.datasource.password")).isEqualTo(value);
+            assertThat(org.springframework.boot.context.properties.bind.Binder.get(environment)
+                    .bind("spring.datasource.password", String.class).get()).isEqualTo(value);
+        }
     }
 
     @Test
