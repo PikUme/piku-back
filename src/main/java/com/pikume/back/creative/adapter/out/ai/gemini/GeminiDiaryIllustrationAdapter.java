@@ -29,7 +29,7 @@ public class GeminiDiaryIllustrationAdapter implements GenerateDiaryIllustration
 	private final WebClient.Builder webClientBuilder;
 	private final ObjectMapper objectMapper;
 
-	@Value("#{@environment.getRequiredProperty('gemini.api.key')}")
+	@Value("${gemini.api.key}")
 	private String apiKey;
 
 	@Value("${gemini.api.base-url}")

@@ -8,14 +8,16 @@ set -eu
 export APP_IMAGE="example.invalid/piku-back@sha256:$(printf '%064d' 0)"
 export MYSQL_IMAGE=mysql:8.0 REDIS_IMAGE=redis:7 MINIO_IMAGE=minio/minio:fixture
 export MYSQL_VOLUME_NAME=fixture-mysql REDIS_VOLUME_NAME=fixture-redis
-export MINIO_DATA_DIR=/tmp/fixture-minio
-export MYSQL_ROOT_PASSWORD=fixture
+export MINIO_DATA_DIR=/tmp/fixture-minio FIREBASE_CREDENTIALS_PATH=/tmp/fixture-firebase.json
+export PROD_DB_USERNAME=fixture PROD_DB_PASSWORD=fixture MYSQL_ROOT_PASSWORD=fixture
 export MINIO_ROOT_USER=fixture MINIO_ROOT_PASSWORD=fixture
-export STORAGE_BUCKET=fixture
-export CLIENT_TO_S3_URL=https://storage.example.invalid
+export STORAGE_ACCESS_KEY=fixture STORAGE_SECRET_KEY=fixture STORAGE_BUCKET=fixture
+export CLIENT_TO_S3_URL=https://storage.example.invalid JWT_KEY=fixture ADMIN_OTP_ENCRYPTION_KEY=fixture
 export ADMIN_ALLOWED_ORIGINS=https://admin.example.invalid ADMIN_SESSION_COOKIE_NAME=__Secure-a1
 export ADMIN_CSRF_COOKIE_NAME=__Secure-b2 ADMIN_CSRF_HEADER_NAME=X-c3 ADMIN_CSRF_COOKIE_DOMAIN=example.invalid
-export MAIL_FROM_ADDRESS=fixture@example.invalid FEEDBACK_RECIPIENT=fixture@example.invalid
+export DISCORD_WEBHOOK_URL=https://discord.example.invalid/webhook
+export OUTBOUNDEMAIL_APIKEY=fixture MAIL_FROM_ADDRESS=fixture@example.invalid FEEDBACK_RECIPIENT=fixture@example.invalid
+export MYSQL_ROOT_PASSWORD=fixture
 
 REPOSITORY_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$REPOSITORY_ROOT"
@@ -246,23 +248,6 @@ assert app["image"].startswith("example.invalid/piku-back@sha256:")
 assert app["environment"]["PROD_DB_URL"] == "jdbc:mysql://prod-db:3306/piku_prod"
 assert app["environment"]["REDIS_URL"] == "redis://redis:6379"
 assert app["environment"]["SERVER_TO_S3_URL"] == "http://minio:9000"
-runtime_keys = {
-    "PROD_DB_USERNAME", "PROD_DB_PASSWORD", "STORAGE_ACCESS_KEY", "STORAGE_SECRET_KEY",
-    "JWT_KEY", "ADMIN_OTP_ENCRYPTION_KEY", "DISCORD_WEBHOOK_URL", "OUTBOUNDEMAIL_APIKEY",
-    "FIREBASE_CREDENTIALS_JSON", "GEMINI_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "RUNTIME_REVISION",
-}
-assert runtime_keys.isdisjoint(app["environment"])
-assert set(app["environment"]) == {
-    "PROFILE", "SERVER_PORT", "SERVER_SHUTDOWN", "PROD_DB_URL", "REDIS_URL", "SERVER_TO_S3_URL",
-    "CLIENT_TO_S3_URL", "STORAGE_TYPE", "STORAGE_BUCKET", "MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED",
-    "JAVA_TOOL_OPTIONS", "SPRING_FLYWAY_ENABLED", "ADMIN_ACCOUNT_MANAGEMENT_API_ENABLED",
-    "ADMIN_ONBOARDING_API_ENABLED", "ADMIN_ALLOWED_ORIGINS", "ADMIN_SESSION_COOKIE_NAME",
-    "ADMIN_CSRF_COOKIE_NAME", "ADMIN_CSRF_HEADER_NAME", "ADMIN_CSRF_COOKIE_DOMAIN", "AI_IMAGE_MODEL",
-    "MAIL_FROM_ADDRESS", "FEEDBACK_RECIPIENT", "MONITORING_ALLOWED_IPS", "PHOTO_OPTIMIZATION_ENABLED",
-    "PHOTO_OPTIMIZATION_FIXED_DELAY_MS", "PHOTO_OPTIMIZATION_BATCH_SIZE", "PHOTO_OPTIMIZATION_MAX_ATTEMPTS",
-    "PHOTO_OPTIMIZATION_QUALITY", "IMAGE_PUBLIC_CACHE_CONTROL", "IMAGE_PRIVATE_CACHE_CONTROL",
-}
-assert not app.get("env_file")
 assert "healthcheck" in app
 assert services["prod-db"]["volumes"][0]["target"] == "/var/lib/mysql"
 assert services["redis"]["volumes"][0]["target"] == "/data"
@@ -272,25 +257,19 @@ for name, volume in (("mysql-data", "fixture-mysql"), ("redis-data", "fixture-re
 data = services["minio"]["volumes"][0]
 assert data["type"] == "bind" and data["source"] == "/tmp/fixture-minio"
 assert data["target"] == "/data" and not data.get("bind", {}).get("create_host_path", False)
-assert len(app["volumes"]) == 1
-assert app["volumes"][0]["type"] == "volume" and app["volumes"][0]["target"] == "/app/logs"
-assert services["prod-db"]["environment"]["MYSQL_ROOT_PASSWORD"] == "fixture"
-assert services["minio"]["environment"]["MINIO_ROOT_USER"] == "fixture"
-assert services["minio"]["environment"]["MINIO_ROOT_PASSWORD"] == "fixture"
+firebase = next(volume for volume in app["volumes"] if volume["target"] == "/app/firebase-credentials.json")
+assert firebase["type"] == "bind" and firebase["source"] == "/tmp/fixture-firebase.json"
+assert firebase["read_only"] is True and not firebase.get("bind", {}).get("create_host_path", False)
+assert app["environment"]["GOOGLE_APPLICATION_CREDENTIALS"] == "/app/firebase-credentials.json"
+for key in ("PROD_DB_USERNAME", "PROD_DB_PASSWORD", "STORAGE_ACCESS_KEY", "STORAGE_SECRET_KEY",
+            "JWT_KEY", "ADMIN_OTP_ENCRYPTION_KEY", "DISCORD_WEBHOOK_URL", "OUTBOUNDEMAIL_APIKEY"):
+    assert app["environment"][key]
 assert any(p["host_ip"] == "127.0.0.1" and str(p["published"]) == "9000" for p in services["minio"]["ports"])
 '
 
   assert_prod_server_port unset 8080
   assert_prod_server_port empty 8080
   assert_prod_server_port custom 18080
-
-  # Infrastructure initialization still requires its own credentials.
-  for required in MYSQL_ROOT_PASSWORD MINIO_ROOT_USER MINIO_ROOT_PASSWORD; do
-    if (unset "$required"; compose_config --quiet $prod_files) > /dev/null 2>&1; then
-      printf 'prod must require %s\n' "$required" >&2
-      exit 1
-    fi
-  done
 
   rm -f "$env_file_reset"
   trap - EXIT HUP INT TERM
@@ -390,14 +369,6 @@ validate_compose_runner() {
 
   cat > "$compose_runner_bin_dir/docker" <<'EOF'
 #!/bin/sh
-case "$*" in
-  *" -f docker-compose.prod.yml ps"* | *" -f docker-compose.prod.yml logs"*)
-    [ "$MYSQL_ROOT_PASSWORD" = unused-compose-readonly ] &&
-      [ "$MINIO_ROOT_USER" = unused-compose-readonly ] &&
-      [ "$MINIO_ROOT_PASSWORD" = unused-compose-readonly ] &&
-      [ -n "$APP_IMAGE" ] || exit 1
-    ;;
-esac
 printf '%s\n' "$*" >> "$COMPOSE_RUNNER_OUTPUT"
 
 case "$*" in

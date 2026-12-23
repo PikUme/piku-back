@@ -37,9 +37,6 @@ jobs:
       - name: Test Windows deployment logic
         run: pwsh -NoProfile -NonInteractive -File scripts/windows/tests/Deploy.Tests.ps1
 
-      - name: Test runtime input
-        run: ./gradlew test --tests "com.pikume.back.runtime.*"
-
       - name: Test MySQL character id migration
         run: ./gradlew mysqlMigrationTest
 

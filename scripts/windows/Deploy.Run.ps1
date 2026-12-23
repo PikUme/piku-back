@@ -4,9 +4,9 @@
 function Test-LookupUnavailable {
     param([string]$Reason)
     return $Reason -in @('docker failed', 'Database query unavailable', 'Redis unavailable', 'Object read failed',
-        'Runtime command failed', 'Runtime input unavailable', 'Runtime not ready',
         'App verification timed out (docker failed)', 'App verification timed out (Database query unavailable)',
-        'App verification timed out (Redis unavailable)', 'App verification timed out (Object read failed)')
+        'App verification timed out (Redis unavailable)', 'App verification timed out (Object read failed)',
+        'App runtime unavailable', 'Firebase path missing', 'App database read failed')
 }
 
 function Test-StructuralFailure {
@@ -15,8 +15,7 @@ function Test-StructuralFailure {
         'Infrastructure containers changed', 'Unexpected data mount', 'Unexpected volume name', 'Unexpected bind source',
         'Unexpected infrastructure network', 'Unexpected infrastructure image', 'Unexpected Flyway history',
         'Migration changes require maintenance', 'App health status missing', 'Unexpected service container',
-        'Image binding mismatch', 'Recorded configuration changed', 'Running configuration changed', 'Configuration changed',
-        'Runtime revision changed', 'Runtime target invalid', 'Previous app verification timed out')) { return $true }
+        'Image binding mismatch', 'Recorded configuration changed', 'Running configuration changed', 'Configuration changed')) { return $true }
     return ($Expired -and $Reason -in @('Expected exactly one service container', 'Image unavailable'))
 }
 
@@ -31,51 +30,18 @@ function Write-Event {
     Write-Host $line
 }
 
-function Assert-RecordedConfiguration {
-    param($Manifest, [string]$Hash)
-    $computed = Get-AppConfigHash (Get-ImageReference $Manifest)
-    if ($computed -cne $Hash) { throw 'Recorded configuration changed' }
+function Assert-Recorded {
+    param($Manifest, [string]$Hash, [string]$SchemaHash, [switch]$RunningOnly)
+    if (-not $RunningOnly) {
+        $computed = Get-AppConfigHash (Get-ImageReference $Manifest)
+        if ($computed -cne $Hash) { throw 'Recorded configuration changed' }
+    }
     $app = Get-ServiceContainer 'app'
     if ($app.Config.Labels['com.docker.compose.config-hash'] -cne $Hash) { throw 'Running configuration changed' }
-}
-
-function Assert-RecordedInfrastructure {
-    param($Manifest, [string]$SchemaHash)
+    Assert-App $Manifest -Proxied
     Assert-Infrastructure
     Assert-Schema $SchemaHash
     Assert-Migrations $Manifest -VerifiedBaseline
-}
-
-function Assert-Recorded {
-    param($Manifest, [string]$Hash, [string]$SchemaHash)
-    Assert-RecordedConfiguration $Manifest $Hash
-    Assert-RecordedInfrastructure $Manifest $SchemaHash
-    Assert-App $Manifest -Proxied
-}
-
-function Get-PendingGraceUntil {
-    param($State, $App, $Target, [bool]$Expired)
-    $key = if ($App.Image -ceq (Assert-Image $Target)) { 'pendingGraceUntil' }
-        elseif ($App.Image -ceq (Assert-Image $State.current)) { 'pendingPreviousGraceUntil' }
-        else { throw 'Unknown app configuration' }
-    if ($Expired -and $App.State.Running -and $App.State.ContainsKey('Health') -and $App.State.Health -and
-        $App.State.Health.ContainsKey('Status') -and $App.State.Health.Status -ne 'healthy' -and -not $State[$key]) {
-        try { $started = ([DateTimeOffset]$App.State.StartedAt).ToUnixTimeSeconds() }
-        catch { throw 'Runtime target invalid' }
-        $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-        if ($started -gt ($now + 60)) { throw 'Runtime target invalid' }
-        $State[$key] = [Math]::Min([long]($started + 600), [long]($now + 600))
-        Write-State $State
-    }
-    return [long]$State[$key]
-}
-
-function Set-PendingRollback {
-    param($State, [string]$Reason)
-    $State['rollbackRequired'] = $true
-    $State['rollbackReason'] = $Reason
-    $State.quarantined = @(@($State.quarantined) + @('v' + $State.pending.version) | Select-Object -Unique)
-    Write-State $State
 }
 
 
@@ -94,7 +60,6 @@ function Invoke-Deployment {
         } catch [IO.IOException] { Write-Host 'Deployment already running'; return 0 }
         $statePath = Join-Path $script:StateDirectory 'state.json'
         if (Test-Path -LiteralPath $statePath) { $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json -AsHashtable }
-        $script:ExpectedRuntimeRevision = if ($state -and $state.ContainsKey('runtimeRevision')) { $state.runtimeRevision } else { $null }
         if ($Action -eq 'InspectSchema') {
             $stage = 'inspect-schema'
             if (-not $Tag) { throw 'Release tag required' }
@@ -108,29 +73,22 @@ function Invoke-Deployment {
             if ($Action -eq 'Initialize' -and $state) { throw 'State already exists' }
             if (-not $Tag) { throw 'Release tag required' }
             $manifest = Get-ReleaseManifest $Tag
+            $env:APP_IMAGE = Get-ImageReference $manifest
+            Assert-AppRuntime
             $hash = Get-AppConfigHash (Get-ImageReference $manifest)
             if ($TrustedSchemaHash -cnotmatch '^[a-f0-9]{64}$') { throw 'Trusted schema fingerprint required' }
-            Assert-RecordedConfiguration $manifest $hash
-            Assert-RecordedInfrastructure $manifest $TrustedSchemaHash
-            $script:ExpectedRuntimeRevision = Confirm-AppRuntime $manifest -Establish
-            Wait-App $manifest
-            Assert-RuntimePreflight $manifest
+            Assert-Recorded $manifest $hash $TrustedSchemaHash
             $quarantine = @()
             if ($state) {
                 $quarantine = @($state.quarantined)
                 if ($state.pending) { $quarantine = @(@($quarantine) + @('v' + $state.pending.version) | Select-Object -Unique) }
             }
-            $state = @{ schema = 1; current = $manifest; configHash = $hash; schemaHash = $TrustedSchemaHash; runtimeRevision = $script:ExpectedRuntimeRevision; quarantined = $quarantine; pending = $null; pendingInfra = $null; pendingSince = $null; hold = $false }
+            $state = @{ schema = 1; current = $manifest; configHash = $hash; schemaHash = $TrustedSchemaHash; quarantined = $quarantine; pending = $null; pendingInfra = $null; pendingSince = $null; hold = $false }
             Write-State $state
             Write-Event 'adopted' $stage
             return 0
         }
         if (-not $state -or $state.schema -ne 1) { throw 'Initialize verified running release first' }
-        if ($script:ExpectedRuntimeRevision -cnotmatch '^[a-f0-9]{64}$') { throw 'Runtime revision changed' }
-        if (-not (Test-ManifestRuntime $state.current) -or ($state.pending -and -not (Test-ManifestRuntime $state.pending))) {
-            Write-Event 'held' 'incompatible deployment manifest'
-            return 1
-        }
         $env:APP_IMAGE = Get-ImageReference $state.current
         if ($Action -eq 'ClearFailure') {
             $stage = 'clear'
@@ -142,13 +100,12 @@ function Invoke-Deployment {
         }
         if ($Action -eq 'Resume') {
             $stage = 'resume'
-            Assert-RecordedConfiguration $state.current $state.configHash
-            Assert-RecordedInfrastructure $state.current $state.schemaHash
-            $null = Confirm-AppRuntime $state.current $script:ExpectedRuntimeRevision
-            Wait-App $state.current
-            if ($state.pending) { $state.quarantined = @(@($state.quarantined) + @('v' + $state.pending.version) | Select-Object -Unique) }
+            Assert-AppRuntime
+            Assert-Recorded $state.current $state.configHash $state.schemaHash
+            if ($state.pending) { $state.quarantined = @($state.quarantined) + @('v' + $state.pending.version) }
             $state.pending = $null
             $state['rollbackRequired'] = $false
+            $state['rollbackReason'] = $null
             $state.pendingInfra = $null
             $state.pendingSince = $null
             $state.hold = $false
@@ -160,35 +117,28 @@ function Invoke-Deployment {
         $stage = 'reconcile'
         if ($state.pending) {
             $target = $state.pending
-            $recoveryReason = if ($state['rollbackRequired'] -and $state['rollbackReason']) { $state['rollbackReason'] } else { 'Interrupted deployment' }
+            $recoveryReason = if ($state['rollbackRequired']) { $state['rollbackReason'] } else { 'Interrupted deployment' }
             if ($state.pendingSince -isnot [long] -and $state.pendingSince -isnot [int]) { throw 'Invalid pending timestamp' }
             $age = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$state.pendingSince
             if ($age -lt -60) { throw 'Invalid pending timestamp' }
             $expired = $age -ge 600
             try {
+                Assert-AppRuntime
                 Assert-InfraIdentity $state.pendingInfra
                 Assert-Schema $state.schemaHash
                 Assert-SameMigrations $state.current $target
                 Assert-Migrations $state.current -VerifiedBaseline
                 Assert-ReplacementTarget $state.current $target $state.configHash
-                $observedApp = Get-ServiceContainer 'app' -IncludeStopped
-                if ($state['rollbackRequired'] -and $observedApp.Image -ceq (Assert-Image $target)) {
-                    $status = 'rollback-required'
-                } else {
-                    $grace = Get-PendingGraceUntil $state $observedApp $target $expired
-                    $status = Wait-PendingReady $state.current $target -Expired:$expired -GraceUntil $grace
-                }
+                $status = Wait-PendingReady
             } catch {
                 $reason = Get-FailureReason $_
                 if (Test-StructuralFailure $reason $expired) { throw }
                 Write-Event 'deferred' $stage $target $reason
                 return 1
             }
-            if ($status -eq 'restarting' -or ($status -eq 'starting' -and -not $expired)) { Write-Event 'deferred' 'app starting' $target; return 1 }
+            if ($status -eq 'starting' -and -not $expired) { Write-Event 'deferred' 'app starting' $target; return 1 }
             try {
                 $app = Get-ServiceContainer 'app' -IncludeStopped
-                if ($app.Id -cne $observedApp.Id -or $app.Image -cne $observedApp.Image -or
-                    $app.State.StartedAt -cne $observedApp.State.StartedAt) { throw 'Runtime target invalid' }
                 $targetId = Assert-Image $target
                 $previousId = Assert-Image $state.current
             } catch {
@@ -197,6 +147,7 @@ function Invoke-Deployment {
                 Write-Event 'deferred' $stage $target $reason
                 return 1
             }
+            if ($state['rollbackRequired'] -and $app.Image -ceq $targetId) { $status = 'rollback-required' }
             if ($status -eq 'healthy') {
                 $isTarget = $app.Image -ceq $targetId
                 $isPrevious = $app.Image -ceq $previousId
@@ -235,18 +186,12 @@ function Invoke-Deployment {
                             Write-Event 'deferred' $stage $target $reason
                             return 1
                         }
-                        if (Test-StructuralFailure $reason $expired) { throw }
-                        if ($reason -like 'App verification timed out*' -or $reason -eq 'App health status is not UP') {
-                            Set-PendingRollback $state $verificationReason
-                        }
                         try {
                             Assert-InfraIdentity $state.pendingInfra
                             Assert-Schema $state.schemaHash
                             Assert-Migrations $state.current -VerifiedBaseline
                             Assert-ReplacementTarget $state.current $target $state.configHash
-                            $recheckApp = Get-ServiceContainer 'app' -IncludeStopped
-                            $grace = Get-PendingGraceUntil $state $recheckApp $target $expired
-                            $status = Wait-PendingReady $state.current $target -Expired:$expired -GraceUntil $grace
+                            $status = Wait-PendingReady
                         } catch {
                             $recheckReason = Get-FailureReason $_
                             if (Test-StructuralFailure $recheckReason $expired) { throw }
@@ -258,12 +203,11 @@ function Invoke-Deployment {
                     }
                 }
                 if ($verified -and $isTarget -and -not $state['rollbackRequired']) {
-                    $inputValues = Get-RuntimeInput
-                    if ($inputValues.Revision -cne $script:ExpectedRuntimeRevision) { throw 'Runtime revision changed' }
                     $state.current = $target
                     $state.configHash = $targetHash
-                    $state.pending = $null
                     $state['rollbackRequired'] = $false
+                    $state['rollbackReason'] = $null
+                    $state.pending = $null
                     $state.pendingInfra = $null
                     $state.pendingSince = $null
                     Write-State $state
@@ -272,8 +216,9 @@ function Invoke-Deployment {
                 }
                 if ($verified -and $isPrevious) {
                     $state.quarantined = @(@($state.quarantined) + @('v' + $target.version) | Select-Object -Unique)
-                    $state.pending = $null
                     $state['rollbackRequired'] = $false
+                    $state['rollbackReason'] = $null
+                    $state.pending = $null
                     $state.pendingInfra = $null
                     $state.pendingSince = $null
                     Write-State $state
@@ -281,12 +226,13 @@ function Invoke-Deployment {
                     return 1
                 }
             }
+            if (-not $state['rollbackRequired'] -and $status -eq 'starting') { $recoveryReason = 'App startup timed out' }
+            elseif (-not $state['rollbackRequired'] -and $status -eq 'stopped') { $recoveryReason = 'App stopped during deployment' }
+            elseif (-not $state['rollbackRequired'] -and $status -ne 'healthy') { $recoveryReason = 'App health status is not UP' }
             if (-not $state['rollbackRequired']) {
-                if ($status -eq 'starting') { $recoveryReason = 'App startup timed out' }
-                elseif ($status -eq 'stopped') { $recoveryReason = 'App stopped during deployment' }
-                elseif ($status -ne 'healthy') { $recoveryReason = 'App health status is not UP' }
+                $state['rollbackRequired'] = $true
+                $state['rollbackReason'] = $recoveryReason
             }
-            if ($app.Image -ceq $targetId -and -not $state['rollbackRequired']) { Set-PendingRollback $state $recoveryReason }
             $stage = 'recover-previous'
             try {
                 Assert-InfraIdentity $state.pendingInfra
@@ -294,20 +240,6 @@ function Invoke-Deployment {
                 Assert-Migrations $state.current -VerifiedBaseline
                 Assert-ReplacementTarget $state.current $target $state.configHash
                 if ((Get-AppConfigHash (Get-ImageReference $state.current)) -cne $state.configHash) { throw 'Configuration changed' }
-                $inputValues = Get-RuntimeInput
-                if ($inputValues.Revision -cne $script:ExpectedRuntimeRevision) { throw 'Runtime revision changed' }
-                Assert-ObjectRead $inputValues.Values
-                $currentApp = Get-ServiceContainer 'app' -IncludeStopped
-                if ($currentApp.Id -cne $app.Id -or $currentApp.Image -cne $app.Image -or
-                    $currentApp.State.StartedAt -cne $app.State.StartedAt) { throw 'Runtime target invalid' }
-                if ($currentApp.State.Running -and $currentApp.Image -eq $previousId) {
-                    if (-not $expired) { throw 'Runtime not ready' }
-                    throw 'Previous app verification timed out'
-                }
-                Assert-ReplacementTarget $state.current $target $state.configHash
-                $confirmedApp = Get-ServiceContainer 'app' -IncludeStopped
-                if ($confirmedApp.Id -cne $app.Id -or $confirmedApp.Image -cne $app.Image -or
-                    $confirmedApp.State.StartedAt -cne $app.State.StartedAt) { throw 'Runtime target invalid' }
             } catch {
                 $reason = Get-FailureReason $_
                 if (Test-StructuralFailure $reason $expired) { throw }
@@ -327,8 +259,9 @@ function Invoke-Deployment {
                 throw
             }
             $state.quarantined = @(@($state.quarantined) + @('v' + $target.version) | Select-Object -Unique)
-            $state.pending = $null
             $state['rollbackRequired'] = $false
+            $state['rollbackReason'] = $null
+            $state.pending = $null
             $state.pendingInfra = $null
             $state.pendingSince = $null
             Write-State $state
@@ -336,7 +269,7 @@ function Invoke-Deployment {
             return 1
         }
         $stage = 'preflight-current'
-        Assert-Recorded $state.current $state.configHash $state.schemaHash
+        Assert-Recorded $state.current $state.configHash $state.schemaHash -RunningOnly
         $stage = 'discover'
         $tag = Get-LatestTag $state.current.version $state.quarantined
         if (-not $tag) { return 0 }
@@ -344,6 +277,9 @@ function Invoke-Deployment {
         Assert-Ancestry $state.current.commit $target.commit
         if ($target.deploymentMode -ne 'AUTO') { Write-Event 'maintenance-required' $stage $target; return 0 }
         Assert-SameMigrations $state.current $target
+        $stage = 'preflight-app'
+        Assert-AppRuntime
+        Assert-Recorded $state.current $state.configHash $state.schemaHash
         $stage = 'pull'
         $env:APP_IMAGE = Get-ImageReference $target
         $null = Invoke-Compose @('pull', 'app')
@@ -354,14 +290,11 @@ function Invoke-Deployment {
         Assert-Migrations $target -VerifiedBaseline
         $targetHash = Get-AppConfigHash (Get-ImageReference $target)
         Assert-Recorded $state.current $state.configHash $state.schemaHash
-        Assert-RuntimePreflight $state.current
         $stage = 'replace'
         Assert-Schema $state.schemaHash
         $state.pending = $target
         $state['rollbackRequired'] = $false
         $state['rollbackReason'] = $null
-        $state['pendingGraceUntil'] = $null
-        $state['pendingPreviousGraceUntil'] = $null
         $state.pendingSince = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
         $state.pendingInfra = Get-InfraIdentity
         Write-State $state
@@ -377,7 +310,11 @@ function Invoke-Deployment {
                 Write-Event 'deferred' $stage $target $failureReason
                 return 1
             }
-            if ($stage -eq 'verify') { Set-PendingRollback $state $failureReason }
+            if ($stage -eq 'verify') {
+                $state['rollbackRequired'] = $true
+                $state['rollbackReason'] = $failureReason
+                Write-State $state
+            }
             $stage = 'rollback'
             try {
                 Assert-InfraIdentity $state.pendingInfra
@@ -388,9 +325,10 @@ function Invoke-Deployment {
                 Set-App $state.current
                 Wait-App $state.current
                 Assert-InfraIdentity $state.pendingInfra
-                $state.quarantined = @(@($state.quarantined) + @($tag) | Select-Object -Unique)
+                $state.quarantined = @($state.quarantined) + @($tag)
                 $state.pending = $null
                 $state['rollbackRequired'] = $false
+                $state['rollbackReason'] = $null
                 $state.pendingInfra = $null
                 $state.pendingSince = $null
                 Write-State $state
@@ -413,6 +351,7 @@ function Invoke-Deployment {
         $state.configHash = $targetHash
         $state.pending = $null
         $state['rollbackRequired'] = $false
+        $state['rollbackReason'] = $null
         $state.pendingInfra = $null
         $state.pendingSince = $null
         Write-State $state
@@ -434,7 +373,7 @@ function Invoke-Deployment {
         if ($lock) { Write-Event 'failed' $stage $failedTarget (Get-FailureReason $_) } else { Write-Host 'Deployment startup failed' }
         return 1
     } finally {
-        $script:RuntimeInput = $null
+        Clear-AppRuntime
         if ($lock) { $lock.Dispose() }
     }
 

@@ -32,7 +32,7 @@ public class DiscordWebhookService {
     public DiscordWebhookService(
             WebClient.Builder webClientBuilder,
             MeterRegistry meterRegistry,
-            @Value("#{@environment.getProperty('discord.webhook.url', '')}") String webhookUrl) {
+            @Value("${discord.webhook.url:}") String webhookUrl) {
         this.webClientBuilder = webClientBuilder;
         this.meterRegistry = meterRegistry;
         this.webhookUrl = validateWebhookUrl(webhookUrl);

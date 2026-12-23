@@ -5,10 +5,11 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $script:Repository = 'PikUme/piku-back'
 $script:ImageName = 'ghcr.io/pikume/piku-back'
-$script:DeployerVersion = [version]'2.0.0'
-$script:HealthProbe = 'curl -fsS --max-time 5 http://127.0.0.1:${SERVER_PORT:-8080}$1 2>/dev/null || printf PROBE_FAILED'
-$script:QueryPrefix = 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -B --default-character-set=utf8mb4 piku_prod -e "$(printf %s '
-$script:QuerySuffix = ' | base64 -d)"'
+$script:DeployerVersion = [version]'1.0.0'
+$script:AppKeys = @('PROD_DB_USERNAME', 'PROD_DB_PASSWORD', 'STORAGE_ACCESS_KEY', 'STORAGE_SECRET_KEY',
+    'JWT_KEY', 'ADMIN_OTP_ENCRYPTION_KEY', 'DISCORD_WEBHOOK_URL', 'OUTBOUNDEMAIL_APIKEY')
+$script:AppRuntimeValues = $null
+$script:AppRuntimeOriginal = $null
 
 function Get-FailureReason {
     param($ErrorRecord)
@@ -21,13 +22,12 @@ function Get-FailureReason {
         'Unexpected infrastructure network', 'Unexpected infrastructure image', 'Redis unavailable',
         'Object read failed', 'Probe object is empty', 'Migration changes require maintenance',
         'Unexpected Flyway history', 'App image or health mismatch', 'Proxied API unavailable',
-        'Proxied API response invalid', 'Deployment probe mismatch', 'App verification timed out', 'Recorded configuration changed',
+        'Proxied API response invalid', 'App verification timed out', 'Recorded configuration changed',
         'Running configuration changed', 'Infrastructure containers changed', 'Unknown app configuration',
         'Release does not descend from deployed commit', 'Configuration changed', 'Schema fingerprint changed', 'Schema fingerprint unavailable',
         'App health status is not UP', 'App health status missing', 'Previous app verification timed out', 'App health unavailable',
         'Database query unavailable', 'App replacement failed', 'Image unavailable',
-        'Runtime input unavailable', 'Runtime command failed', 'Runtime target invalid',
-        'Runtime revision changed', 'Runtime not ready', 'Runtime check failed')
+        'App runtime unavailable', 'Firebase path missing', 'App database read failed', 'Compose operation denied')
     if ($message -eq 'App verification timed out' -and $ErrorRecord.Exception.Data.Contains('LastReason')) {
         $last = $ErrorRecord.Exception.Data['LastReason']
         if ($last -in $allowed -or $last -eq 'Operation failed') { return "$message ($last)" }
@@ -52,30 +52,76 @@ function Invoke-Tool {
     return ($output -join [char]10)
 }
 
+function Initialize-AppRuntime {
+    if ($null -ne $script:AppRuntimeValues) { return }
+    if ([string]::IsNullOrWhiteSpace($env:FIREBASE_CREDENTIALS_PATH)) { throw 'Firebase path missing' }
+    $keys = @($script:AppKeys) + @('GEMINI_API_KEY')
+    $provider = Get-Variable -Name RuntimeProvider -Scope Script -ErrorAction SilentlyContinue
+    if ($provider -and $provider.Value) {
+        try { $values = & $provider.Value } catch { throw 'App runtime unavailable' }
+        if ($values -isnot [System.Collections.IDictionary]) { throw 'App runtime unavailable' }
+        foreach ($key in $values.Keys) {
+            if ($key -cnotin $keys) { throw 'App runtime unavailable' }
+        }
+    } else {
+        $values = @{}
+        foreach ($key in $keys) { $values[$key] = [Environment]::GetEnvironmentVariable($key, 'Process') }
+    }
+    foreach ($key in $script:AppKeys) {
+        if ($values[$key] -isnot [string] -or [string]::IsNullOrWhiteSpace($values[$key])) { throw 'App runtime unavailable' }
+    }
+    if ($null -ne $values['GEMINI_API_KEY'] -and $values['GEMINI_API_KEY'] -isnot [string]) { throw 'App runtime unavailable' }
+    $original = @{}
+    foreach ($key in $keys) { $original[$key] = [Environment]::GetEnvironmentVariable($key, 'Process') }
+    $script:AppRuntimeOriginal = $original
+    try {
+        foreach ($key in $keys) { [Environment]::SetEnvironmentVariable($key, $values[$key], 'Process') }
+        $script:AppRuntimeValues = $values
+    } catch {
+        Clear-AppRuntime
+        throw 'App runtime unavailable'
+    }
+}
+
+function Clear-AppRuntime {
+    if ($null -ne $script:AppRuntimeOriginal) {
+        foreach ($key in $script:AppRuntimeOriginal.Keys) {
+            [Environment]::SetEnvironmentVariable($key, $script:AppRuntimeOriginal[$key], 'Process')
+        }
+    }
+    $script:AppRuntimeOriginal = $null
+    $script:AppRuntimeValues = $null
+}
+
 function Invoke-Compose {
     param([string[]]$Arguments)
-    $allowed = $false
-    if ($Arguments.Count -eq 3 -and $Arguments[0] -ceq 'config' -and $Arguments[1] -ceq '--hash' -and $Arguments[2] -ceq 'app') { $allowed = $true }
+    $command = $Arguments -join ' '
+    $allowed = $command -ceq 'config --hash app' -or $command -ceq 'pull app' -or
+        $command -ceq 'stop -t 120 app' -or $command -ceq 'up -d --no-deps --no-build --pull never app'
     if ($Arguments.Count -in @(3, 4) -and $Arguments[0] -ceq 'ps' -and $Arguments[1] -ceq '-q' -and
         $Arguments[-1] -cin @('app', 'prod-db', 'redis', 'minio') -and ($Arguments.Count -eq 3 -or $Arguments[2] -ceq '-a')) { $allowed = $true }
-    if ($Arguments.Count -eq 2 -and $Arguments[0] -ceq 'pull' -and $Arguments[1] -ceq 'app') { $allowed = $true }
-    if (($Arguments -join ' ') -ceq 'stop -t 120 app' -or
-        ($Arguments -join ' ') -ceq 'up -d --no-deps --no-build --pull never app') { $allowed = $true }
-    if ($Arguments.Count -eq 8 -and ($Arguments[0..4] -join ' ') -ceq 'exec -T app sh -c' -and $Arguments[5] -ceq $script:HealthProbe -and $Arguments[6] -ceq 'sh' -and
-        $Arguments[7] -cin @('/actuator/health', '/actuator/health/readiness')) { $allowed = $true }
-    $queryPattern = '^' + [regex]::Escape($script:QueryPrefix) + '[A-Za-z0-9+/]+={0,2}' + [regex]::Escape($script:QuerySuffix) + '$'
-    if ($Arguments.Count -eq 6 -and ($Arguments[0..4] -join ' ') -ceq 'exec -T prod-db sh -c' -and
-        $Arguments[5] -cmatch $queryPattern) { $allowed = $true }
-    if (($Arguments -join ' ') -ceq 'exec -T prod-db getent hosts prod-db redis minio' -or
-        ($Arguments -join ' ') -ceq 'exec -T redis redis-cli ping') { $allowed = $true }
+    if ($Arguments.Count -eq 8 -and ($Arguments[0..4] -join ' ') -ceq 'exec -T app sh -c' -and
+        $Arguments[5] -ceq 'curl -fsS --max-time 5 http://127.0.0.1:$' + '{SERVER_PORT:-8080}$1 2>/dev/null || printf PROBE_FAILED' -and
+        $Arguments[6] -ceq 'sh' -and $Arguments[7] -cin @('/actuator/health', '/actuator/health/readiness')) { $allowed = $true }
+    $queryPattern = '^' + [regex]::Escape('MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -B --default-character-set=utf8mb4 piku_prod -e "$(printf %s ') +
+        '[A-Za-z0-9+/]+={0,2}' + [regex]::Escape(' | base64 -d)"')
+    if ($Arguments.Count -eq 6 -and ($Arguments[0..4] -join ' ') -ceq 'exec -T prod-db sh -c' -and $Arguments[5] -cmatch $queryPattern) { $allowed = $true }
+    if ($command -ceq 'exec -T prod-db getent hosts prod-db redis minio' -or
+        $command -ceq 'exec -T redis redis-cli ping') { $allowed = $true }
     if (-not $allowed) { throw 'Compose operation denied' }
+    if ($command -in @('pull app', 'stop -t 120 app', 'up -d --no-deps --no-build --pull never app') -and
+        $null -eq $script:AppRuntimeValues) { throw 'App runtime unavailable' }
     $prefix = @('compose', '--project-name', 'pikume-prod', '--project-directory', $script:Root,
         '--env-file', (Join-Path $PSScriptRoot 'compose-variables.txt'), '-f', (Join-Path $script:Root 'docker-compose.prod.yml'))
     $temporary = @()
     try {
-        foreach ($name in @('MYSQL_ROOT_PASSWORD', 'MINIO_ROOT_USER', 'MINIO_ROOT_PASSWORD')) {
+        $defaults = @{}
+        foreach ($key in $script:AppKeys) { $defaults[$key] = 'unused-compose-readonly' }
+        $defaults['FIREBASE_CREDENTIALS_PATH'] = '/unused-compose-readonly/firebase.json'
+        foreach ($key in @('MYSQL_ROOT_PASSWORD', 'MINIO_ROOT_USER', 'MINIO_ROOT_PASSWORD')) { $defaults[$key] = 'unused-compose-readonly' }
+        foreach ($name in $defaults.Keys) {
             if ([string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($name, 'Process'))) {
-                [Environment]::SetEnvironmentVariable($name, [guid]::NewGuid().ToString('N'), 'Process')
+                [Environment]::SetEnvironmentVariable($name, $defaults[$name], 'Process')
                 $temporary += $name
             }
         }
@@ -114,7 +160,7 @@ function Get-ReleaseManifest {
     if ($manifest.schemaVersion -ne 1 -or $manifest.version -cne $Tag.Substring(1) -or
         $manifest.image -cne $script:ImageName -or $manifest.digest -notmatch '^sha256:[a-f0-9]{64}$' -or
         $manifest.commit -cne $object.sha -or $manifest.minimumDeployerVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or
-        $manifest.minimumDeployerVersion -cne $script:DeployerVersion.ToString() -or
+        [version]$manifest.minimumDeployerVersion -gt $script:DeployerVersion -or
         $manifest.deploymentMode -notin @('AUTO', 'MAINTENANCE') -or $manifest.migrations -isnot [array]) {
         throw 'Invalid or unsupported deployment manifest'
     }
@@ -170,15 +216,16 @@ function Get-AppConfigHash {
 
 function Assert-App {
     param($Manifest, [switch]$Proxied)
-    $null = Confirm-AppRuntime $Manifest $script:ExpectedRuntimeRevision
     $imageId = Assert-Image $Manifest
     $app = Get-ServiceContainer 'app'
+    $networks = @($app.NetworkSettings.Networks.Keys)
+    if ($networks.Count -ne 1 -or $networks[0] -cne 'pikume-prod_default') { throw 'Unexpected infrastructure network' }
     if ($app.Image -cne $imageId) { throw 'Image binding mismatch' }
     if (-not $app.State.ContainsKey('Health') -or -not $app.State.Health -or -not $app.State.Health.ContainsKey('Status')) {
         throw 'App health status missing'
     }
     if ($app.State.Health.Status -ne 'healthy') { throw 'App image or health mismatch' }
-    $probe = $script:HealthProbe
+    $probe = 'curl -fsS --max-time 5 http://127.0.0.1:${SERVER_PORT:-8080}$1 2>/dev/null || printf PROBE_FAILED'
     foreach ($path in @('/actuator/health', '/actuator/health/readiness')) {
         $body = Invoke-Compose @('exec', '-T', 'app', 'sh', '-c', $probe, 'sh', $path)
         if ($body -ceq 'PROBE_FAILED') { throw 'App health unavailable' }
@@ -186,36 +233,12 @@ function Assert-App {
         if (-not $health -or $health.status -cne 'UP') { throw 'App health status is not UP' }
     }
     if ($Proxied) {
-        $target = Get-TrustedAppTarget $Manifest
-        $nonce = [guid]::NewGuid().ToString('N')
-        $port = if ([string]::IsNullOrEmpty($env:SERVER_PORT)) { '8080' } else { $env:SERVER_PORT }
-        if ($port -cnotmatch '^[0-9]{1,5}$' -or [int]$port -lt 1 -or [int]$port -gt 65535) { throw 'Deployment probe mismatch' }
-        $path = '/api/characters/fixed?deploymentProbe=' + $nonce
-        Assert-SameRuntimeTarget $Manifest $target
-        try {
-            $localHeaders = Invoke-Tool docker @('exec', $target.Id, 'curl', '-q', '--silent', '--show-error', '--fail',
-                '--max-time', '15', '--max-redirs', '0', '--no-location', '--noproxy', '*', '--http1.1',
-                '--dump-header', '-', '--output', '/dev/null', "http://127.0.0.1:$port$path")
-        } catch { throw 'Deployment probe mismatch' }
-        $statuses = [regex]::Matches($localHeaders, '(?m)^HTTP/[^\s]+[ \t]+([^\r\n]+)\r?$')
-        $headers = [regex]::Matches($localHeaders, '(?im)^X-Deployment-Probe:[^\r\n]*')
-        if ($statuses.Count -ne 1 -or $statuses[0].Groups[1].Value -notmatch '^200(?:[ \t]|$)' -or $headers.Count -ne 1) {
-            throw 'Deployment probe mismatch'
-        }
-        $probeMatch = [regex]::Match($headers[0].Value, '^(?i:X-Deployment-Probe):[ \t]*([a-f0-9]{64})[ \t]*$')
-        if (-not $probeMatch.Success) { throw 'Deployment probe mismatch' }
-        $localProbe = $probeMatch.Groups[1].Value
-        $uri = 'https://api.pikume.com' + $path
+        $uri = 'https://api.pikume.com/api/characters/fixed?deploymentProbe=' + [guid]::NewGuid().ToString('N')
         try { $response = Invoke-WebRequest -Uri $uri -Headers @{ 'Cache-Control' = 'no-cache' } -TimeoutSec 15 -MaximumRedirection 0 }
         catch { throw 'Proxied API unavailable' }
         if ($response.StatusCode -ne 200 -or $response.Headers['Content-Type'] -notmatch '^application/json(?:;|$)') { throw 'Proxied API unavailable' }
         $characters = $response.Content | ConvertFrom-Json -NoEnumerate
         if ($characters -isnot [array]) { throw 'Proxied API response invalid' }
-        $proxyHeaders = @($response.Headers['X-Deployment-Probe'])
-        if ($proxyHeaders.Count -ne 1 -or $proxyHeaders[0] -cnotmatch '^[a-f0-9]{64}$' -or $proxyHeaders[0] -cne $localProbe) {
-            throw 'Deployment probe mismatch'
-        }
-        Assert-SameRuntimeTarget $Manifest $target
     }
 }
 
@@ -231,7 +254,7 @@ function Assert-Ancestry {
 function Invoke-DatabaseQuery {
     param([string]$Query)
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Query))
-    $command = $script:QueryPrefix + $encoded + $script:QuerySuffix
+    $command = 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -B --default-character-set=utf8mb4 piku_prod -e "$(printf %s ' + $encoded + ' | base64 -d)"'
     try { Invoke-Compose @('exec', '-T', 'prod-db', 'sh', '-c', $command) }
     catch { throw 'Database query unavailable' }
 }
@@ -319,9 +342,31 @@ function Get-Hmac {
     try { return ,$hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text)) } finally { $hmac.Dispose() }
 }
 
+function Assert-AppDatabaseRead {
+    $db = Get-ServiceContainer 'prod-db'
+    # MySQL 옵션은 표준 입력으로만 전달한다.
+    $escape = {
+        param([string]$Value)
+        $Value.Replace('\', '\\').Replace('"', '\"').Replace([string][char]13, '\r').Replace([string][char]10, '\n').Replace([string][char]9, '\t')
+    }
+    $user = & $escape $env:PROD_DB_USERNAME
+    $password = & $escape $env:PROD_DB_PASSWORD
+    $options = '[client]' + [char]10 + 'user="' + $user + '"' + [char]10 + 'password="' + $password + '"' + [char]10
+    try {
+        $result = $options | & docker exec -i $db.Id mysql --defaults-file=/dev/stdin -h prod-db -N -B piku_prod -e 'SELECT COUNT(*) FROM flyway_schema_history' 2>$null
+        if ($LASTEXITCODE -ne 0 -or ($result -join '').Trim() -notmatch '^[0-9]+$') { throw 'App database read failed' }
+    } catch { throw 'App database read failed' }
+}
+
+function Assert-AppRuntime {
+    Assert-Infrastructure
+    Initialize-AppRuntime
+    Assert-AppDatabaseRead
+    Assert-ObjectRead
+}
+
 function Assert-ObjectRead {
-    param([hashtable]$Values)
-    if (-not $env:MINIO_PROBE_KEY -or -not $env:STORAGE_BUCKET -or -not $Values.STORAGE_ACCESS_KEY -or -not $Values.STORAGE_SECRET_KEY) {
+    if (-not $env:MINIO_PROBE_KEY -or -not $env:STORAGE_BUCKET -or -not $env:STORAGE_ACCESS_KEY -or -not $env:STORAGE_SECRET_KEY) {
         throw 'Object probe configuration missing'
     }
     if ($env:MINIO_PROBE_KEY.Split('/') -contains '..' -or $env:MINIO_PROBE_KEY.Split('/') -contains '.') { throw 'Invalid object key' }
@@ -337,33 +382,28 @@ function Assert-ObjectRead {
     $canonical = @('GET', $path, '', $headers, $signed, $empty) -join [char]10
     $scope = "$date/us-east-1/s3/aws4_request"
     $toSign = @('AWS4-HMAC-SHA256', $stamp, $scope, (Get-Sha256 $canonical)) -join [char]10
-    $signingKey = [Text.Encoding]::UTF8.GetBytes('AWS4' + $Values.STORAGE_SECRET_KEY)
+    $signingKey = [Text.Encoding]::UTF8.GetBytes('AWS4' + $env:STORAGE_SECRET_KEY)
     foreach ($part in @($date, 'us-east-1', 's3', 'aws4_request')) { $signingKey = Get-Hmac $signingKey $part }
     $signature = [Convert]::ToHexString((Get-Hmac $signingKey $toSign)).ToLowerInvariant()
-    $auth = "AWS4-HMAC-SHA256 Credential=$($Values.STORAGE_ACCESS_KEY)/$scope, SignedHeaders=$signed, Signature=$signature"
+    $auth = "AWS4-HMAC-SHA256 Credential=$env:STORAGE_ACCESS_KEY/$scope, SignedHeaders=$signed, Signature=$signature"
     $client = [Net.Http.HttpClient]::new()
     $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, "http://127.0.0.1:9000$path")
-    $timeout = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(15))
     try {
-        $client.Timeout = [Threading.Timeout]::InfiniteTimeSpan
+        $client.Timeout = [TimeSpan]::FromSeconds(15)
         [void]$request.Headers.TryAddWithoutValidation('Authorization', $auth)
         [void]$request.Headers.TryAddWithoutValidation('x-amz-content-sha256', $empty)
         [void]$request.Headers.TryAddWithoutValidation('x-amz-date', $stamp)
         $request.Headers.Range = [Net.Http.Headers.RangeHeaderValue]::new(0, 0)
-        try { $response = $client.Send($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $timeout.Token) }
+        try { $response = $client.Send($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead) }
         catch { throw 'Object read failed' }
         try {
             if ([int]$response.StatusCode -notin @(200, 206)) { throw 'Object read failed' }
             try {
-                $stream = $response.Content.ReadAsStream($timeout.Token)
-                try {
-                    $buffer = [byte[]]::new(1)
-                    $read = $stream.ReadAsync($buffer, 0, 1, $timeout.Token).GetAwaiter().GetResult()
-                    if ($read -ne 1) { throw 'Probe object is empty' }
-                } finally { $stream.Dispose() }
+                $stream = $response.Content.ReadAsStream()
+                try { if ($stream.ReadByte() -lt 0) { throw 'Probe object is empty' } } finally { $stream.Dispose() }
             } catch { throw 'Object read failed' }
         } finally { $response.Dispose() }
-    } finally { $timeout.Dispose(); $request.Dispose(); $client.Dispose() }
+    } finally { $request.Dispose(); $client.Dispose() }
 }
 
 function Assert-Infrastructure {
@@ -401,10 +441,7 @@ function Wait-App {
     $lastReason = 'Operation failed'
     do {
         try { Assert-App $Manifest -Proxied; return }
-        catch {
-            $lastReason = Get-FailureReason $_
-            if ($lastReason -in @('Runtime input unavailable', 'Runtime revision changed', 'Runtime target invalid', 'Runtime command failed')) { throw }
-        }
+        catch { $lastReason = Get-FailureReason $_ }
         if ([DateTime]::UtcNow -ge $until) { break }
         Start-Sleep -Seconds 5
     } while ([DateTime]::UtcNow -lt $until)
@@ -415,8 +452,7 @@ function Wait-App {
 
 function Set-App {
     param($Manifest)
-    $inputValues = Get-RuntimeInput
-    if ($inputValues.Revision -cne $script:ExpectedRuntimeRevision) { throw 'Runtime revision changed' }
+    Initialize-AppRuntime
     $env:APP_IMAGE = Get-ImageReference $Manifest
     try { $null = Invoke-Compose @('up', '-d', '--no-deps', '--no-build', '--pull', 'never', 'app') }
     catch { throw 'App replacement failed' }
@@ -424,7 +460,6 @@ function Set-App {
 
 function Assert-ReplacementTarget {
     param($Previous, $Target, [string]$PreviousHash)
-    if ((Get-AppConfigHash (Get-ImageReference $Previous)) -cne $PreviousHash) { throw 'Recorded configuration changed' }
     $app = Get-ServiceContainer 'app' -IncludeStopped
     $previousId = Assert-Image $Previous
     $targetId = Assert-Image $Target
@@ -463,7 +498,6 @@ function Assert-InfraIdentity {
 }
 
 function Wait-PendingReady {
-    param($Previous, $Target, [switch]$Expired, [long]$GraceUntil)
     $until = [DateTime]::UtcNow.AddSeconds(60)
     do {
         $app = Get-ServiceContainer 'app' -IncludeStopped
@@ -472,31 +506,6 @@ function Wait-PendingReady {
             throw 'App health status missing'
         }
         $status = $app.State.Health.Status
-        if ($Previous -and $Target) {
-            $isTarget = $app.Image -ceq (Assert-Image $Target)
-            if (-not $isTarget -and $app.Image -cne (Assert-Image $Previous)) { throw 'Unknown app configuration' }
-            $manifest = if ($isTarget) { $Target } else { $Previous }
-            if ($Expired -and $status -ne 'healthy') {
-                if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -ge $GraceUntil) {
-                    if (-not $isTarget) { throw 'Previous app verification timed out' }
-                    return $status
-                }
-                $null = Confirm-AppRuntime $manifest $script:ExpectedRuntimeRevision
-                return 'restarting'
-            }
-            $delivered = $false
-            $null = Confirm-AppRuntime $manifest $script:ExpectedRuntimeRevision -Delivered ([ref]$delivered)
-            if ($delivered) {
-                Assert-SameRuntimeTarget $manifest @{ Id = $app.Id; StartedAt = $app.State.StartedAt }
-                $after = Get-ServiceContainer 'app' -IncludeStopped
-                if ($after.Id -cne $app.Id -or $after.Image -cne $app.Image -or
-                    $after.State.StartedAt -cne $app.State.StartedAt -or -not $after.State.Running) { throw 'Runtime target invalid' }
-                if (-not $after.State.ContainsKey('Health') -or -not $after.State.Health -or
-                    -not $after.State.Health.ContainsKey('Status')) { throw 'App health status missing' }
-                $status = $after.State.Health.Status
-                if ($status -ne 'healthy') { return 'restarting' }
-            }
-        }
         if ($status -ne 'starting') { return $status }
         if ([DateTime]::UtcNow -ge $until) { return 'starting' }
         Start-Sleep -Seconds 5

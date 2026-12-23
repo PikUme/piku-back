@@ -18,7 +18,7 @@ import java.util.List;
 @Component
 public class JwtTokenProvider {
 
-	@Value("#{@environment.getRequiredProperty('jwt.secret')}")
+	@Value("${jwt.secret}")
 	private String secretKey;
 
 	public String generateAccessToken(String userId) {

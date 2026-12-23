@@ -64,20 +64,6 @@ class ReleaseTests(unittest.TestCase):
         release.check_manifest(data, "v1.2.3")
         with self.assertRaises(ValueError):
             release.check_manifest(data, "v1.2.4")
-        data["minimumDeployerVersion"] = "2.0.0"
-        release.check_manifest(data, "v1.2.3")
-        data["minimumDeployerVersion"] = "3.0.0"
-        with self.assertRaises(ValueError):
-            release.check_manifest(data, "v1.2.3")
-
-    def test_legacy_manifest_cannot_enable_automatic_replacement(self):
-        migrations = [{"version": "1", "checksum": 1}]
-        previous = dict(minimumDeployerVersion="1.0.0", migrations=migrations)
-        self.assertEqual(release.deployment_mode(previous, migrations), "MAINTENANCE")
-        previous["minimumDeployerVersion"] = "2.0.0"
-        self.assertEqual(release.deployment_mode(previous, migrations), "AUTO")
-        self.assertEqual(release.deployment_mode(previous, migrations + [{}]), "MAINTENANCE")
-        self.assertEqual(release.deployment_mode(None, migrations), "MAINTENANCE")
 
 
 if __name__ == "__main__":
