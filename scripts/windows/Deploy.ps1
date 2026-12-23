@@ -7,11 +7,16 @@ param(
     [string]$Action = 'Run',
     [Parameter(Mandatory)][string]$StateDirectory,
     [string]$Tag,
-    [string]$TrustedSchemaHash
+    [string]$TrustedSchemaHash,
+    [scriptblock]$RuntimeProvider
 )
 . (Join-Path $PSScriptRoot 'Deploy.Common.ps1')
+. (Join-Path $PSScriptRoot 'Deploy.Runtime.ps1')
 $script:Root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $script:StateDirectory = [IO.Path]::GetFullPath($StateDirectory)
+$script:RuntimeProvider = $RuntimeProvider
+$script:RuntimeInput = $null
+$script:ExpectedRuntimeRevision = $null
 
 . (Join-Path $PSScriptRoot 'Deploy.Run.ps1')
 exit (Invoke-Deployment -Action $Action -Tag $Tag -TrustedSchemaHash $TrustedSchemaHash)

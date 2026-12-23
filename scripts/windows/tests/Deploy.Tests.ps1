@@ -6,7 +6,29 @@ param()
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot '../Deploy.Common.ps1')
+. (Join-Path $PSScriptRoot '../Deploy.Runtime.ps1')
 . (Join-Path $PSScriptRoot '../Deploy.Run.ps1')
+$script:realWaitPendingReady = ${function:Wait-PendingReady}
+$script:ExpectedRuntimeRevision = 'a' * 64
+$script:RuntimeInput = $null
+$script:RuntimeProvider = $null
+$script:runtimeFailure = $false
+$script:previousRuntimeFailure = $false
+$script:runtimeCalls = 0
+$script:configMismatch = $false
+$script:candidateHealth = 'healthy'
+$script:previousHealth = 'healthy'
+$script:candidateStarted = [DateTimeOffset]::UtcNow.AddHours(-1)
+function Confirm-AppRuntime {
+    param($Manifest, [string]$ExpectedRevision, [switch]$Establish)
+    $script:runtimeCalls++
+    if ($script:runtimeFailure -and $Manifest.version -eq '1.1.0') { throw 'Runtime command failed' }
+    if ($script:previousRuntimeFailure -and $Manifest.version -eq '1.0.0') { throw 'Runtime command failed' }
+    return ('a' * 64)
+}
+function Assert-RuntimePreflight { param($Manifest) }
+function Get-RuntimeInput { return @{ Revision = 'a' * 64; Values = @{}; Json = '{}' } }
+function Assert-ObjectRead { param([hashtable]$Values) }
 
 function Assert-That {
     param([bool]$Condition, [string]$Message)
@@ -99,8 +121,8 @@ function Invoke-Tool {
 Assert-That ((Get-LatestTag '1.2.0' @()) -ceq 'v1.10.0') 'Numeric ordering failed'
 Assert-That ((Get-LatestTag '1.2.0' @('v1.10.0')) -ceq 'v1.9.0') 'Quarantine failed'
 
-$script:old = @{ version = '1.0.0'; digest = 'sha256:old'; commit = 'old'; deploymentMode = 'MAINTENANCE'; migrations = @(@{ version = '1'; checksum = 123 }) }
-$script:new = @{ version = '1.1.0'; digest = 'sha256:new'; commit = 'new'; deploymentMode = 'AUTO'; migrations = @(@{ version = '1'; checksum = 123 }) }
+$script:old = @{ version = '1.0.0'; digest = 'sha256:old'; commit = 'old'; minimumDeployerVersion = '2.0.0'; deploymentMode = 'MAINTENANCE'; migrations = @(@{ version = '1'; checksum = 123 }) }
+$script:new = @{ version = '1.1.0'; digest = 'sha256:new'; commit = 'new'; minimumDeployerVersion = '2.0.0'; deploymentMode = 'AUTO'; migrations = @(@{ version = '1'; checksum = 123 }) }
 $script:sim = @{}
 function Get-ReleaseManifest {
     param([string]$Tag)
@@ -111,11 +133,12 @@ function Get-ReleaseManifest {
 function Get-AppConfigHash {
     param([string]$Reference)
     if ($script:sim.afterReady -and $script:sim.lookupFault -like 'record-*') { $script:sim.recordChecking = $true }
-    if ($Reference -like '*old') { return 'old-hash' }
+    if ($Reference -like '*old') { if ($script:configMismatch) { return 'changed-hash' }; return 'old-hash' }
     return 'new-hash'
 }
 function Get-ServiceContainer {
     param([string]$Service, [switch]$IncludeStopped)
+    if ($script:sim.ContainsKey('dockerFailure') -and $script:sim.dockerFailure) { throw 'docker failed' }
     if ($script:sim.recordChecking -and $script:sim.lookupFault -eq 'record-container') {
         $script:sim.lookupFault = $null; $script:sim.recordChecking = $false; $script:sim.afterReady = $false
         throw 'docker failed'
@@ -126,7 +149,9 @@ function Get-ServiceContainer {
     }
     if ($script:sim.missingApp) { throw 'Expected exactly one service container' }
     if ($script:sim.badLabel) { throw 'Unexpected service container' }
-    return @{ Config = @{ Labels = @{ 'com.docker.compose.config-hash' = ($script:sim.live + '-hash') } }; Image = $script:sim.live; State = @{ Running = $script:sim.running; Health = @{ Status = 'healthy' } } }
+    return @{ Id = 'b' * 64; Config = @{ Labels = @{ 'com.docker.compose.config-hash' = ($script:sim.live + '-hash') } };
+        Image = $script:sim.live; State = @{ Running = $script:sim.running; StartedAt = $script:candidateStarted;
+            Health = @{ Status = $(if ($script:sim.live -eq 'new') { $script:candidateHealth } else { $script:previousHealth }) } } }
 }
 function Assert-App {
     param($Manifest, [switch]$Proxied)
@@ -186,6 +211,7 @@ function Set-App {
 }
 function Wait-App {
     param($Manifest, [int]$TimeoutSeconds = 360)
+    $script:waitCalls++
     if ($script:sim.previousProbeBroken -and $Manifest.version -eq '1.0.0') { throw 'Proxied API unavailable' }
     if ($script:sim.probeBroken -and $Manifest.version -eq '1.1.0') {
         if ($script:sim.breakOnRecheck) { $script:sim.structuralBroken = $true }
@@ -201,12 +227,19 @@ function Wait-App {
 }
 
 $temp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+$script:waitCalls = 0
 [void][IO.Directory]::CreateDirectory($temp)
 try {
     foreach ($scenario in @('success', 'rollback', 'hold', 'migration', 'interrupted', 'transient', 'starting', 'pending-probe', 'previous-probe', 'missing-app', 'bad-label', 'bad-image', 'second-mismatch', 'previous-running', 'adopt-pending', 'lookup-container', 'lookup-target', 'lookup-previous', 'lookup-rollback-schema', 'lookup-record-container', 'lookup-record-image-target', 'lookup-record-image-previous', 'lookup-record-db', 'lookup-record-health', 'postcheck', 'rollback-postcheck', 'pending-start-timeout', 'baseline-checksum', 'drift', 'rollback-drift')) {
         $script:StateDirectory = Join-Path $temp $scenario
         $script:sim = @{ live = 'old'; running = $true; healthBroken = $false; rollbackBroken = $false; migrationBlocked = $false; infraBroken = $false; schemaDrift = $false; driftOnFailure = $false; starting = $false; probeBroken = $false; previousProbeBroken = $false; missingApp = $false; badLabel = $false; badImage = $false; structuralBroken = $false; breakOnRecheck = $false; afterReady = $false; recordChecking = $false; lookupFault = $null; failNextInfra = $false; failPostTarget = $false; failPostPrevious = $false }
+        $beforeWait = $script:waitCalls
         Assert-That ((Invoke-Deployment 'Initialize' 'v1.0.0' ('a' * 64)) -eq 0) 'Initialization failed'
+        Assert-That ($script:waitCalls -eq ($beforeWait + 1)) 'Initialization did not wait for health'
+        if ($scenario -eq 'success') {
+            $beforeWait = $script:waitCalls
+            Assert-That ((Invoke-Deployment 'Resume' '') -eq 0 -and $script:waitCalls -eq ($beforeWait + 1)) 'Resume did not wait for health'
+        }
         if ($scenario -in @('rollback', 'hold', 'rollback-postcheck')) { $script:sim.healthBroken = $true }
         if ($scenario -eq 'postcheck') { $script:sim.failPostTarget = $true }
         if ($scenario -eq 'rollback-postcheck') { $script:sim.failPostPrevious = $true }
@@ -351,6 +384,117 @@ try {
             'interrupted' { Assert-That ($result -eq 1 -and $script:sim.running -and $script:sim.live -eq 'old' -and 'v1.1.0' -in $state.quarantined) 'Interrupted recovery failed' }
         }
     }
+    $script:StateDirectory = Join-Path $temp 'compatibility'
+    foreach ($key in @($script:sim.Keys)) {
+        if ($script:sim[$key] -is [bool]) { $script:sim[$key] = $false }
+    }
+    $script:sim.live = 'old'
+    $script:sim.running = $true
+    Assert-That ((Invoke-Deployment 'Initialize' 'v1.0.0' ('a' * 64)) -eq 0) 'Compatibility initialization failed'
+    $path = Join-Path $script:StateDirectory 'state.json'
+    $saved = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+    foreach ($field in @('current', 'pending')) {
+        $changed = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+        if ($field -eq 'pending') { $changed.pending = $script:new.Clone() }
+        $changed[$field] = $changed[$field].Clone()
+        $changed[$field].minimumDeployerVersion = '1.0.0'
+        Write-State $changed
+        Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.running) 'Incompatible manifest was accepted'
+        $actual = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+        Assert-That (-not $actual.hold) 'Incompatible state was changed'
+        Write-State $saved
+    }
+    $saved.pending = $script:new
+    $saved.pendingInfra = 'db,redis,minio'
+    $saved.pendingSince = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    Write-State $saved
+    $script:sim.running = $false
+    function Get-RuntimeInput { throw 'Runtime input unavailable' }
+    Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and -not $script:sim.running) 'Unavailable input changed the app'
+    $actual = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+    Assert-That ($actual.pending -and -not $actual.hold -and $actual.quarantined.Count -eq 0) 'Unavailable input caused a permanent hold'
+    function Get-RuntimeInput { return @{ Revision = 'a' * 64; Values = @{}; Json = '{}' } }
+    Set-Item -Path Function:Wait-PendingReady -Value $script:realWaitPendingReady
+    $saved.pendingSince = [DateTimeOffset]::UtcNow.AddMinutes(-20).ToUnixTimeSeconds()
+    $saved['pendingGraceUntil'] = $null
+    Write-State $saved
+    $script:sim.live = 'new'
+    $script:sim.running = $true
+    $script:candidateHealth = 'unhealthy'
+    $script:candidateStarted = [DateTimeOffset]::UtcNow
+    $script:runtimeFailure = $true
+    Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.live -eq 'new') 'Fresh candidate was replaced'
+    $actual = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+    $grace = $actual.pendingGraceUntil
+    Assert-That ($grace -gt [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -and -not $actual.hold) 'Restart grace was not recorded'
+    $script:runtimeFailure = $false
+    Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.live -eq 'new') 'Starting candidate was replaced'
+    $script:candidateHealth = 'healthy'
+    $script:runtimeFailure = $true
+    Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.live -eq 'new') 'Healthy candidate was replaced during a lookup failure'
+    $script:sim['dockerFailure'] = $true
+    Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.live -eq 'new') 'Docker outage caused replacement'
+    $script:sim.dockerFailure = $false
+    $script:candidateHealth = 'unhealthy'
+    $actual = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+    $actual.pendingGraceUntil = [DateTimeOffset]::UtcNow.AddSeconds(-1).ToUnixTimeSeconds()
+    Write-State $actual
+    $script:candidateStarted = [DateTimeOffset]::UtcNow
+    Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.live -eq 'old') 'Expired candidate did not recover'
+    $actual = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+    Assert-That (-not $actual.pending -and -not $actual.hold -and 'v1.1.0' -in $actual.quarantined) 'Recovery did not quarantine candidate'
+    $script:runtimeFailure = $false
+    $script:runtimeCalls = 0
+    $script:configMismatch = $true
+    Assert-That ((Invoke-Deployment 'Resume' '') -eq 1 -and $script:runtimeCalls -eq 0) 'Resume sent input before checking recorded configuration'
+    $script:configMismatch = $false
+    $script:StateDirectory = Join-Path $temp 'untrusted-infrastructure'
+    $script:sim.infraBroken = $true
+    $script:runtimeCalls = 0
+    Assert-That ((Invoke-Deployment 'Initialize' 'v1.0.0' ('a' * 64)) -eq 1 -and $script:runtimeCalls -eq 0) 'Initialization sent input before infrastructure validation'
+    $script:sim.infraBroken = $false
+    $script:StateDirectory = Join-Path $temp 'compatibility'
+    $actual = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+    $actual.pending = $script:new
+    $actual.pendingInfra = 'db,redis,minio'
+    $actual.pendingSince = [DateTimeOffset]::UtcNow.AddMinutes(-20).ToUnixTimeSeconds()
+    $actual['pendingGraceUntil'] = [DateTimeOffset]::UtcNow.AddSeconds(-1).ToUnixTimeSeconds()
+    Write-State $actual
+    $script:sim.live = 'new'
+    $script:sim.running = $true
+    $script:candidateHealth = 'unhealthy'
+    $script:configMismatch = $true
+    $script:runtimeCalls = 0
+    Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.live -eq 'new' -and $script:runtimeCalls -eq 0) 'Pending sent input before checking recorded configuration'
+    $script:configMismatch = $false
+    $actual = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+    $actual.hold = $false
+    Write-State $actual
+    $script:sim.live = 'old'
+    Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.live -eq 'old') 'Healthy previous app was replaced'
+    $actual = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+    Assert-That (-not $actual.pending -and 'v1.1.0' -in $actual.quarantined) 'Previous app was not reconciled'
+    $actual.pending = $script:new
+    $actual.pendingInfra = 'db,redis,minio'
+    $actual.pendingSince = [DateTimeOffset]::UtcNow.AddMinutes(-20).ToUnixTimeSeconds()
+    $actual['pendingGraceUntil'] = [DateTimeOffset]::UtcNow.AddSeconds(-1).ToUnixTimeSeconds()
+    Write-State $actual
+    $script:sim.live = 'old'
+    $script:previousHealth = 'unhealthy'
+    $script:previousRuntimeFailure = $true
+    Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.live -eq 'old') 'Unhealthy previous app was replaced'
+    $actual = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+    Assert-That ($actual.hold -and $actual.pending) 'Previous app timeout did not hold'
+    $actual.hold = $false
+    $script:previousHealth = 'healthy'
+    $script:previousRuntimeFailure = $false
+    $script:sim.live = 'new'
+    Write-State $actual
+    $script:sim.rollbackBroken = $true
+    Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.live -eq 'new') 'Broken rollback unexpectedly replaced app'
+    $actual = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+    Assert-That ($actual.hold -and $actual.pending) 'Broken rollback did not hold'
+    $script:sim.rollbackBroken = $false
 } finally { Remove-Item -LiteralPath $temp -Recurse -Force }
 Write-Host 'Windows deployment mock checks passed'
 
@@ -361,8 +505,8 @@ function Get-ScheduledTask {
     return $global:PikSchedulerTestState.existing
 }
 function New-ScheduledTaskTrigger {
-    param([switch]$Once, [datetime]$At, [timespan]$RepetitionInterval)
-    return @{ Once = $Once; At = $At; Interval = $RepetitionInterval }
+    param([switch]$Once, [datetime]$At, [timespan]$RepetitionInterval, [switch]$AtLogOn, [string]$User)
+    return @{ Once = $Once; At = $At; Interval = $RepetitionInterval; AtLogOn = $AtLogOn; User = $User }
 }
 function New-ScheduledTaskSettingsSet {
     param($MultipleInstances, [switch]$StartWhenAvailable, [timespan]$ExecutionTimeLimit)
@@ -385,7 +529,8 @@ Assert-That (-not $global:PikSchedulerTestState.registered) 'WhatIf registered a
 & $register -Action $taskAction -TaskName 'test-task'
 $task = $global:PikSchedulerTestState.registered
 Assert-That ($task.Name -eq 'test-task' -and $task.Action.Execute -eq 'test-executable') 'Action was not preserved'
-Assert-That ($task.Trigger.Once -and $task.Trigger.Interval.TotalMinutes -eq 2) 'Repetition interval changed'
+Assert-That ($task.Trigger.Count -eq 2 -and $task.Trigger[0].Once -and $task.Trigger[0].Interval.TotalMinutes -eq 2 -and
+    $task.Trigger[1].AtLogOn -and $task.Trigger[1].User -eq 'test-user') 'Task triggers changed'
 Assert-That ($task.Settings.MultipleInstances -eq 'IgnoreNew' -and $task.Settings.StartWhenAvailable -and $task.Settings.Limit.TotalHours -eq 1) 'Task settings changed'
 Assert-That ($task.Principal.UserId -eq 'test-user' -and $task.Principal.LogonType -eq 'Interactive' -and $task.Principal.RunLevel -eq 'Limited') 'Task principal changed'
 $global:PikSchedulerTestState.existing = @{ Name = 'test-task' }
@@ -395,3 +540,4 @@ Assert-That (-not $global:PikSchedulerTestState.registered) 'Existing task was r
 & $register -Action $taskAction -TaskName 'test-task' -Replace
 Assert-That $global:PikSchedulerTestState.registered.Force 'Replace was not passed through'
 Write-Host 'Scheduler mock checks passed'
+& (Join-Path $PSScriptRoot 'Deploy.Runtime.Tests.ps1')

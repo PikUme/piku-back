@@ -13,6 +13,7 @@ import zlib
 TAG = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 SHA = re.compile(r"[0-9a-f]{40}")
 IMAGE = "ghcr.io/pikume/piku-back"
+DEPLOYER_VERSION = "2.0.0"
 
 
 def run(*args):
@@ -59,7 +60,9 @@ def check_manifest(data, tag):
             "Previous release manifest identity mismatch")
     require(SHA.fullmatch(data["commit"]) and re.fullmatch(r"sha256:[0-9a-f]{64}", data["digest"]),
             "Invalid previous release digest or commit")
-    require(data["minimumDeployerVersion"] == "1.0.0" and data["deploymentMode"] in ("AUTO", "MAINTENANCE"),
+    # Older manifests are accepted only as release history; they cannot authorize automatic replacement.
+    require(data["minimumDeployerVersion"] in ("1.0.0", DEPLOYER_VERSION)
+            and data["deploymentMode"] in ("AUTO", "MAINTENANCE"),
             "Unsupported previous manifest")
     require(isinstance(data["migrations"], list) and data["migrations"], "Invalid previous migrations")
 
@@ -94,6 +97,12 @@ def history(tag, commit):
     return data
 
 
+def deployment_mode(previous, current):
+    compatible = (previous and previous["minimumDeployerVersion"] == DEPLOYER_VERSION
+                  and previous["migrations"] == current)
+    return "AUTO" if compatible else "MAINTENANCE"
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["check", "manifest"])
@@ -108,9 +117,9 @@ def main():
     require(args.digest and re.fullmatch(r"sha256:[0-9a-f]{64}", args.digest), "Invalid image digest")
     require(args.output is not None, "Output required")
     current = migrations(Path("src/main/resources/db/migration"))
-    mode = "AUTO" if previous and previous["migrations"] == current else "MAINTENANCE"
+    mode = deployment_mode(previous, current)
     data = dict(schemaVersion=1, version=args.tag[1:], image=IMAGE, digest=args.digest,
-                commit=args.commit, minimumDeployerVersion="1.0.0", deploymentMode=mode, migrations=current)
+                commit=args.commit, minimumDeployerVersion=DEPLOYER_VERSION, deploymentMode=mode, migrations=current)
     args.output.write_text(json.dumps(data, indent=2) + "\n")
 
 

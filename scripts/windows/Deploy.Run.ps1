@@ -4,6 +4,7 @@
 function Test-LookupUnavailable {
     param([string]$Reason)
     return $Reason -in @('docker failed', 'Database query unavailable', 'Redis unavailable', 'Object read failed',
+        'Runtime command failed', 'Runtime input unavailable', 'Runtime not ready',
         'App verification timed out (docker failed)', 'App verification timed out (Database query unavailable)',
         'App verification timed out (Redis unavailable)', 'App verification timed out (Object read failed)')
 }
@@ -14,7 +15,8 @@ function Test-StructuralFailure {
         'Infrastructure containers changed', 'Unexpected data mount', 'Unexpected volume name', 'Unexpected bind source',
         'Unexpected infrastructure network', 'Unexpected infrastructure image', 'Unexpected Flyway history',
         'Migration changes require maintenance', 'App health status missing', 'Unexpected service container',
-        'Image binding mismatch', 'Recorded configuration changed', 'Running configuration changed', 'Configuration changed')) { return $true }
+        'Image binding mismatch', 'Recorded configuration changed', 'Running configuration changed', 'Configuration changed',
+        'Runtime revision changed', 'Runtime target invalid', 'Previous app verification timed out')) { return $true }
     return ($Expired -and $Reason -in @('Expected exactly one service container', 'Image unavailable'))
 }
 
@@ -29,16 +31,26 @@ function Write-Event {
     Write-Host $line
 }
 
-function Assert-Recorded {
-    param($Manifest, [string]$Hash, [string]$SchemaHash)
+function Assert-RecordedConfiguration {
+    param($Manifest, [string]$Hash)
     $computed = Get-AppConfigHash (Get-ImageReference $Manifest)
     if ($computed -cne $Hash) { throw 'Recorded configuration changed' }
     $app = Get-ServiceContainer 'app'
     if ($app.Config.Labels['com.docker.compose.config-hash'] -cne $Hash) { throw 'Running configuration changed' }
-    Assert-App $Manifest -Proxied
+}
+
+function Assert-RecordedInfrastructure {
+    param($Manifest, [string]$SchemaHash)
     Assert-Infrastructure
     Assert-Schema $SchemaHash
     Assert-Migrations $Manifest -VerifiedBaseline
+}
+
+function Assert-Recorded {
+    param($Manifest, [string]$Hash, [string]$SchemaHash)
+    Assert-RecordedConfiguration $Manifest $Hash
+    Assert-RecordedInfrastructure $Manifest $SchemaHash
+    Assert-App $Manifest -Proxied
 }
 
 
@@ -57,6 +69,7 @@ function Invoke-Deployment {
         } catch [IO.IOException] { Write-Host 'Deployment already running'; return 0 }
         $statePath = Join-Path $script:StateDirectory 'state.json'
         if (Test-Path -LiteralPath $statePath) { $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json -AsHashtable }
+        $script:ExpectedRuntimeRevision = if ($state -and $state.ContainsKey('runtimeRevision')) { $state.runtimeRevision } else { $null }
         if ($Action -eq 'InspectSchema') {
             $stage = 'inspect-schema'
             if (-not $Tag) { throw 'Release tag required' }
@@ -72,18 +85,27 @@ function Invoke-Deployment {
             $manifest = Get-ReleaseManifest $Tag
             $hash = Get-AppConfigHash (Get-ImageReference $manifest)
             if ($TrustedSchemaHash -cnotmatch '^[a-f0-9]{64}$') { throw 'Trusted schema fingerprint required' }
-            Assert-Recorded $manifest $hash $TrustedSchemaHash
+            Assert-RecordedConfiguration $manifest $hash
+            Assert-RecordedInfrastructure $manifest $TrustedSchemaHash
+            $script:ExpectedRuntimeRevision = Confirm-AppRuntime $manifest -Establish
+            Wait-App $manifest
+            Assert-RuntimePreflight $manifest
             $quarantine = @()
             if ($state) {
                 $quarantine = @($state.quarantined)
                 if ($state.pending) { $quarantine = @(@($quarantine) + @('v' + $state.pending.version) | Select-Object -Unique) }
             }
-            $state = @{ schema = 1; current = $manifest; configHash = $hash; schemaHash = $TrustedSchemaHash; quarantined = $quarantine; pending = $null; pendingInfra = $null; pendingSince = $null; hold = $false }
+            $state = @{ schema = 1; current = $manifest; configHash = $hash; schemaHash = $TrustedSchemaHash; runtimeRevision = $script:ExpectedRuntimeRevision; quarantined = $quarantine; pending = $null; pendingInfra = $null; pendingSince = $null; hold = $false }
             Write-State $state
             Write-Event 'adopted' $stage
             return 0
         }
         if (-not $state -or $state.schema -ne 1) { throw 'Initialize verified running release first' }
+        if ($script:ExpectedRuntimeRevision -cnotmatch '^[a-f0-9]{64}$') { throw 'Runtime revision changed' }
+        if (-not (Test-ManifestRuntime $state.current) -or ($state.pending -and -not (Test-ManifestRuntime $state.pending))) {
+            Write-Event 'held' 'incompatible deployment manifest'
+            return 1
+        }
         $env:APP_IMAGE = Get-ImageReference $state.current
         if ($Action -eq 'ClearFailure') {
             $stage = 'clear'
@@ -95,7 +117,10 @@ function Invoke-Deployment {
         }
         if ($Action -eq 'Resume') {
             $stage = 'resume'
-            Assert-Recorded $state.current $state.configHash $state.schemaHash
+            Assert-RecordedConfiguration $state.current $state.configHash
+            Assert-RecordedInfrastructure $state.current $state.schemaHash
+            $null = Confirm-AppRuntime $state.current $script:ExpectedRuntimeRevision
+            Wait-App $state.current
             if ($state.pending) { $state.quarantined = @($state.quarantined) + @('v' + $state.pending.version) }
             $state.pending = $null
             $state.pendingInfra = $null
@@ -120,16 +145,28 @@ function Invoke-Deployment {
                 Assert-SameMigrations $state.current $target
                 Assert-Migrations $state.current -VerifiedBaseline
                 Assert-ReplacementTarget $state.current $target $state.configHash
-                $status = Wait-PendingReady
+                $observedApp = Get-ServiceContainer 'app' -IncludeStopped
+                if ($expired -and $observedApp.State.Running -and $observedApp.Image -ceq (Assert-Image $target) -and
+                    $observedApp.State.Health.Status -ne 'healthy' -and -not $state['pendingGraceUntil']) {
+                    try { $started = ([DateTimeOffset]$observedApp.State.StartedAt).ToUnixTimeSeconds() }
+                    catch { throw 'Runtime target invalid' }
+                    $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+                    if ($started -gt ($now + 60)) { throw 'Runtime target invalid' }
+                    $state['pendingGraceUntil'] = [Math]::Min([long]($started + 600), [long]($now + 600))
+                    Write-State $state
+                }
+                $status = Wait-PendingReady $state.current $target -Expired:$expired -GraceUntil $state['pendingGraceUntil']
             } catch {
                 $reason = Get-FailureReason $_
                 if (Test-StructuralFailure $reason $expired) { throw }
                 Write-Event 'deferred' $stage $target $reason
                 return 1
             }
-            if ($status -eq 'starting' -and -not $expired) { Write-Event 'deferred' 'app starting' $target; return 1 }
+            if ($status -eq 'restarting' -or ($status -eq 'starting' -and -not $expired)) { Write-Event 'deferred' 'app starting' $target; return 1 }
             try {
                 $app = Get-ServiceContainer 'app' -IncludeStopped
+                if ($app.Id -cne $observedApp.Id -or $app.Image -cne $observedApp.Image -or
+                    $app.State.StartedAt -cne $observedApp.State.StartedAt) { throw 'Runtime target invalid' }
                 $targetId = Assert-Image $target
                 $previousId = Assert-Image $state.current
             } catch {
@@ -181,7 +218,7 @@ function Invoke-Deployment {
                             Assert-Schema $state.schemaHash
                             Assert-Migrations $state.current -VerifiedBaseline
                             Assert-ReplacementTarget $state.current $target $state.configHash
-                            $status = Wait-PendingReady
+                            $status = Wait-PendingReady $state.current $target -Expired:$expired -GraceUntil $state['pendingGraceUntil']
                         } catch {
                             $recheckReason = Get-FailureReason $_
                             if (Test-StructuralFailure $recheckReason $expired) { throw }
@@ -222,6 +259,20 @@ function Invoke-Deployment {
                 Assert-Migrations $state.current -VerifiedBaseline
                 Assert-ReplacementTarget $state.current $target $state.configHash
                 if ((Get-AppConfigHash (Get-ImageReference $state.current)) -cne $state.configHash) { throw 'Configuration changed' }
+                $inputValues = Get-RuntimeInput
+                if ($inputValues.Revision -cne $script:ExpectedRuntimeRevision) { throw 'Runtime revision changed' }
+                Assert-ObjectRead $inputValues.Values
+                $currentApp = Get-ServiceContainer 'app' -IncludeStopped
+                if ($currentApp.Id -cne $app.Id -or $currentApp.Image -cne $app.Image -or
+                    $currentApp.State.StartedAt -cne $app.State.StartedAt) { throw 'Runtime target invalid' }
+                if ($currentApp.State.Running -and $currentApp.Image -eq $previousId) {
+                    if (-not $expired) { throw 'Runtime not ready' }
+                    throw 'Previous app verification timed out'
+                }
+                Assert-ReplacementTarget $state.current $target $state.configHash
+                $confirmedApp = Get-ServiceContainer 'app' -IncludeStopped
+                if ($confirmedApp.Id -cne $app.Id -or $confirmedApp.Image -cne $app.Image -or
+                    $confirmedApp.State.StartedAt -cne $app.State.StartedAt) { throw 'Runtime target invalid' }
             } catch {
                 $reason = Get-FailureReason $_
                 if (Test-StructuralFailure $reason $expired) { throw }
@@ -267,9 +318,11 @@ function Invoke-Deployment {
         Assert-Migrations $target -VerifiedBaseline
         $targetHash = Get-AppConfigHash (Get-ImageReference $target)
         Assert-Recorded $state.current $state.configHash $state.schemaHash
+        Assert-RuntimePreflight $state.current
         $stage = 'replace'
         Assert-Schema $state.schemaHash
         $state.pending = $target
+        $state['pendingGraceUntil'] = $null
         $state.pendingSince = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
         $state.pendingInfra = Get-InfraIdentity
         Write-State $state
@@ -323,6 +376,11 @@ function Invoke-Deployment {
         Write-State $state
         Write-Event 'deployed' $stage $target
     } catch {
+        $reason = Get-FailureReason $_
+        if ($lock -and (Test-LookupUnavailable $reason)) {
+            Write-Event 'deferred' $stage $target $reason
+            return 1
+        }
         if ($state -and $state.pending) {
             $state.hold = $true
             $state.quarantined = @(@($state.quarantined) + @('v' + $state.pending.version) | Select-Object -Unique)
@@ -334,6 +392,7 @@ function Invoke-Deployment {
         if ($lock) { Write-Event 'failed' $stage $failedTarget (Get-FailureReason $_) } else { Write-Host 'Deployment startup failed' }
         return 1
     } finally {
+        $script:RuntimeInput = $null
         if ($lock) { $lock.Dispose() }
     }
 

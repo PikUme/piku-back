@@ -58,6 +58,7 @@ jobs:
           test "${#jars[@]}" -eq 1
           python3 -B scripts/release/verify_jar.py "${jars[0]}"
           cp "${jars[0]}" "$context/app.jar"
+          cp scripts/release/runtime-input "$context/runtime-input"
           docker build --platform linux/amd64 -f "$PWD/Dockerfile.release" \
             --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
             --label "org.opencontainers.image.version=${TAG#v}" \

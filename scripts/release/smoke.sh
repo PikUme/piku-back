@@ -1,88 +1,181 @@
 #!/usr/bin/env bash
-# 릴리스할 앱 이미지를 임시 MySQL·Redis·MinIO와 함께 실행한다.
-# 앱의 준비·상태 응답이 정상인지 확인하고 임시 자원을 정리한다.
-
+# 격리된 임시 서비스에서 운영 이미지의 기동 입력과 재시작을 검증한다.
+# 임시 인증정보는 메모리와 표준 입력으로만 전달하고 결과에 출력하지 않는다.
 set -euo pipefail
-image="${1:?Pass the image to test}"
-prefix="piku-release-${RANDOM}-${RANDOM}"
-temp="$(mktemp -d)"
-network_id=
-app_id=
-db_id=
-redis_id=
-minio_id=
-cleanup() {
-  for container_id in "$app_id" "$db_id" "$redis_id" "$minio_id"; do
-    if [[ -n "$container_id" ]]; then
-      docker rm -fv "$container_id" >/dev/null 2>&1 || true
-    fi
-  done
-  if [[ -n "$network_id" ]]; then
-    docker network rm "$network_id" >/dev/null 2>&1 || true
-  fi
-  rm -rf "$temp"
-}
-trap cleanup EXIT
-# All containers, storage and credentials are temporary and local to this run.
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$temp/key.pem" 2>/dev/null
-python3 - "$temp" <<'PY'
+exec python3 - "$@" <<'PY'
+import base64
 import json
-from pathlib import Path
+import secrets
+import subprocess
 import sys
-directory = Path(sys.argv[1])
-(directory / "firebase.json").write_text(json.dumps({
-    "type": "service_account", "project_id": "fixture-project",
-    "private_key_id": "fixture", "private_key": (directory / "key.pem").read_text(),
-    "client_email": "fixture@fixture-project.iam.gserviceaccount.com",
-    "client_id": "123456789", "token_uri": "https://oauth2.googleapis.com/token"
-}))
+import time
+
+image = sys.argv[1] if len(sys.argv) == 2 else None
+if not image:
+    sys.exit("Pass the image to test")
+prefix = "piku-input-" + secrets.token_hex(6)
+network = prefix
+db, redis, storage, app = [prefix + "-" + name for name in ("db", "redis", "storage", "app")]
+containers = []
+attached = None
+stage = "fixture setup"
+
+def run(args, data=None, timeout=180, required=True):
+    result = subprocess.run(args, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+    if required and result.returncode:
+        raise RuntimeError()
+    return result
+
+def docker(*args, **kwargs):
+    return run(["docker", *args], **kwargs)
+
+def wait_until(test, seconds=180):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if test():
+            return
+        time.sleep(1)
+    raise RuntimeError()
+
+def running():
+    result = docker("inspect", "--format", "{{.State.Running}}", app, required=False)
+    if result.returncode != 0 or result.stdout.strip() != b"true":
+        raise RuntimeError()
+
+def status():
+    running()
+    result = docker("exec", app, "/app/runtime-input", "status", timeout=20, required=False)
+    return result.stdout.decode("ascii", errors="replace") if result.returncode == 0 else "NOT_READY"
+
+def send(data, command="send", required=True):
+    return docker("exec", "-i", app, "/app/runtime-input", command, data=data, timeout=30, required=required)
+
+def healthy():
+    running()
+    for path in ("/actuator/health", "/actuator/health/readiness"):
+        response = docker("exec", app, "curl", "-fsS", "http://127.0.0.1:8080" + path, required=False)
+        if response.returncode != 0:
+            return False
+        try:
+            if json.loads(response.stdout).get("status") != "UP":
+                return False
+        except ValueError:
+            return False
+    return True
+
+def encoded(values):
+    return json.dumps(values, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+def make_bucket(user, password):
+    # 임시 별칭은 클라이언트 프로세스에서만 사용하고 설정 파일에 저장하지 않는다.
+    command = ('IFS= read -r user; IFS= read -r password; '
+               'export MC_HOST_fixture="http://$user:$password@127.0.0.1:9000"; '
+               'exec mc --config-dir /tmp/runtime-mc mb --ignore-existing fixture/piku')
+    return docker("exec", "-i", storage, "sh", "-c", command,
+                  data=(user + "\n" + password + "\n").encode(), required=False).returncode == 0
+
+try:
+    stage = "network"
+    docker("network", "create", "--internal", network)
+    stage = "database fixture"
+    docker("run", "-d", "--name", db, "--network", network, "--network-alias", "prod-db",
+           "-e", "MYSQL_ALLOW_EMPTY_PASSWORD=yes", "-e", "MYSQL_DATABASE=piku_prod", "mysql:8.0")
+    containers.append(db)
+    stage = "redis fixture"
+    docker("run", "-d", "--name", redis, "--network", network, "--network-alias", "redis", "redis:7")
+    containers.append(redis)
+    db_user, db_password = "app_" + secrets.token_hex(8), secrets.token_hex(24)
+    storage_user, storage_password = "app_" + secrets.token_hex(8), secrets.token_hex(24)
+    stage = "storage fixture"
+    docker("create", "-i", "--name", storage, "--network", network, "--network-alias", "minio",
+           "--entrypoint", "sh", "docker.io/bitnamilegacy/minio@sha256:451fe6858cb770cc9d0e77ba811ce287420f781c7c1b806a386f6896471a349c",
+           "-c", 'IFS= read -r MINIO_ROOT_USER; IFS= read -r MINIO_ROOT_PASSWORD; export MINIO_ROOT_USER MINIO_ROOT_PASSWORD; exec minio server /tmp/fixture-data')
+    containers.append(storage)
+    attached = subprocess.Popen(["docker", "start", "-ai", storage], stdin=subprocess.PIPE,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    attached.stdin.write((storage_user + "\n" + storage_password + "\n").encode())
+    attached.stdin.close()
+    stage = "database provisioning"
+    wait_until(lambda: docker("exec", db, "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "--silent", required=False).returncode == 0)
+    sql = ("CREATE USER '" + db_user + "'@'%' IDENTIFIED BY '" + db_password + "';\n"
+           "GRANT ALL PRIVILEGES ON piku_prod.* TO '" + db_user + "'@'%';\n")
+    docker("exec", "-i", db, "mysql", "-uroot", data=sql.encode())
+    stage = "storage provisioning"
+    wait_until(lambda: make_bucket(storage_user, storage_password))
+    private_key = run(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"]).stdout.decode()
+    account = json.dumps({"type": "service_account", "project_id": "fixture-project",
+                          "private_key_id": "fixture-key", "private_key": private_key,
+                          "client_email": "fixture@fixture-project.iam.gserviceaccount.com",
+                          "client_id": "123456789", "token_uri": "https://oauth2.googleapis.com/token"})
+    values = {"RUNTIME_REVISION": secrets.token_hex(32), "PROD_DB_USERNAME": db_user,
+              "PROD_DB_PASSWORD": db_password, "STORAGE_ACCESS_KEY": storage_user,
+              "STORAGE_SECRET_KEY": storage_password, "JWT_KEY": secrets.token_urlsafe(48),
+              "ADMIN_OTP_ENCRYPTION_KEY": base64.b64encode(secrets.token_bytes(32)).decode(),
+              "DISCORD_WEBHOOK_URL": "https://example.invalid/" + secrets.token_hex(16),
+              "OUTBOUNDEMAIL_APIKEY": secrets.token_hex(24), "FIREBASE_CREDENTIALS_JSON": account,
+              "GEMINI_API_KEY": "fixture " + secrets.token_hex(16) + chr(36) + "{literal}" + chr(92)}
+    stage = "waiting"
+    docker("run", "-d", "--platform", "linux/amd64", "--name", app, "--network", network,
+           "-e", "PROFILE=prod", "-e", "PROD_DB_URL=jdbc:mysql://prod-db:3306/piku_prod",
+           "-e", "REDIS_URL=redis://redis:6379", "-e", "SERVER_TO_S3_URL=http://minio:9000",
+           "-e", "CLIENT_TO_S3_URL=http://localhost:9000", "-e", "STORAGE_BUCKET=piku",
+           "-e", "MAIL_FROM_ADDRESS=fixture@example.invalid", "-e", "FEEDBACK_RECIPIENT=fixture@example.invalid",
+           "-e", "ADMIN_ALLOWED_ORIGINS=https://example.invalid",
+           "-e", "ADMIN_SESSION_COOKIE_NAME=__Secure-sid", "-e", "ADMIN_CSRF_COOKIE_NAME=__Secure-token",
+           "-e", "ADMIN_CSRF_HEADER_NAME=x-token", "-e", "ADMIN_CSRF_COOKIE_DOMAIN=example.invalid",
+           "-e", "MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED=true", image)
+    containers.append(app)
+    wait_until(lambda: status() == "WAITING", 60)
+    stage = "invalid input"
+    bad = dict(values, UNKNOWN="invalid")
+    assert send(encoded(bad), required=False).returncode != 0
+    assert status() == "WAITING"
+    stage = "startup"
+    send(encoded(values))
+    wait_until(lambda: status() == values["RUNTIME_REVISION"], 60)
+    assert send(encoded(values), required=False).returncode != 0
+    wait_until(healthy, 240)
+    stage = "database check"
+    send(encoded(values), "check")
+    denied = dict(values, PROD_DB_USERNAME="missing_" + secrets.token_hex(8))
+    assert send(encoded(denied), "check", required=False).returncode != 0
+    stage = "restart"
+    docker("restart", app)
+    wait_until(lambda: status() == "WAITING", 60)
+    old_revision = values["RUNTIME_REVISION"]
+    values["RUNTIME_REVISION"] = secrets.token_hex(32)
+    assert values["RUNTIME_REVISION"] != old_revision
+    send(encoded(values))
+    wait_until(healthy, 240)
+    assert status() == values["RUNTIME_REVISION"]
+    stage = "disclosure checks"
+    inspect = docker("inspect", app).stdout
+    log_result = docker("logs", app)
+    logs = log_result.stdout + log_result.stderr
+    logs += docker("exec", app, "cat", "/app/logs/application.log").stdout
+    for key, value in values.items():
+        if key == "RUNTIME_REVISION":
+            continue
+        for candidate in (value, json.dumps(value, ensure_ascii=False)[1:-1]):
+            assert candidate.encode() not in inspect
+            assert candidate.encode() not in logs
+    assert private_key.encode() not in logs
+    print("Production runtime input smoke passed")
+except Exception:
+    sys.exit("Runtime smoke failed at " + stage)
+finally:
+    for name in reversed(containers):
+        try:
+            docker("rm", "-fv", name, required=False, timeout=30)
+        except Exception:
+            pass
+    if attached:
+        try:
+            attached.wait(timeout=10)
+        except Exception:
+            attached.kill()
+    try:
+        docker("network", "rm", network, required=False, timeout=30)
+    except Exception:
+        pass
 PY
-network_id="$(docker network create --internal "$prefix")"
-db_id="$(docker run -d --name "$prefix-db" --network "$prefix" --network-alias db \
-  -e MYSQL_ROOT_PASSWORD=fixturepass -e MYSQL_DATABASE=piku_prod mysql:8.0)"
-redis_id="$(docker run -d --name "$prefix-redis" --network "$prefix" --network-alias redis redis:7)"
-minio_id="$(docker run -d --name "$prefix-minio" --network "$prefix" --network-alias minio \
-  -e MINIO_ROOT_USER=fixtureuser -e MINIO_ROOT_PASSWORD=fixturepass \
-  --entrypoint minio docker.io/bitnamilegacy/minio@sha256:451fe6858cb770cc9d0e77ba811ce287420f781c7c1b806a386f6896471a349c server /tmp/fixture-data)"
-ready=false
-for _ in $(seq 1 90); do
-  if docker exec "$prefix-db" mysqladmin ping -h 127.0.0.1 -pfixturepass --silent >/dev/null 2>&1 &&
-     docker exec "$prefix-redis" redis-cli ping | grep -q PONG &&
-     docker exec "$prefix-minio" curl -fsS http://127.0.0.1:9000/minio/health/ready >/dev/null 2>&1; then
-    ready=true
-    break
-  fi
-  sleep 2
-done
-"$ready" || { echo "Fixture services did not become ready" >&2; exit 1; }
-docker exec "$prefix-minio" mc --config-dir /tmp/mc alias set fixture http://127.0.0.1:9000 fixtureuser fixturepass >/dev/null
-docker exec "$prefix-minio" mc --config-dir /tmp/mc mb fixture/piku >/dev/null
-app_id="$(docker run -d --name "$prefix-app" --network "$prefix" \
-  -v "$temp/firebase.json:/app/firebase-credentials.json:ro" \
-  -e PROFILE=prod -e PROD_DB_URL='jdbc:mysql://db:3306/piku_prod' \
-  -e PROD_DB_USERNAME=root -e PROD_DB_PASSWORD=fixturepass \
-  -e REDIS_URL=redis://redis:6379 -e SERVER_TO_S3_URL=http://minio:9000 \
-  -e CLIENT_TO_S3_URL=http://localhost:9000 -e STORAGE_ACCESS_KEY=fixtureuser \
-  -e STORAGE_SECRET_KEY=fixturepass -e GOOGLE_APPLICATION_CREDENTIALS=/app/firebase-credentials.json \
-  -e DISCORD_WEBHOOK_URL=https://127.0.0.1:9443/test -e OUTBOUNDEMAIL_APIKEY=fixture -e MAIL_FROM_ADDRESS=fixture@example.com \
-  -e FEEDBACK_RECIPIENT=fixture@example.com -e ADMIN_ALLOWED_ORIGINS=https://example.com \
-  -e ADMIN_SESSION_COOKIE_NAME=__Secure-sid -e ADMIN_CSRF_COOKIE_NAME=__Secure-token \
-  -e ADMIN_CSRF_HEADER_NAME=x-token -e ADMIN_CSRF_COOKIE_DOMAIN=example.com \
-  -e "ADMIN_OTP_ENCRYPTION_KEY=$(openssl rand -base64 32)" -e "JWT_KEY=$(openssl rand -base64 48)" \
-  -e MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED=true "$image")"
-for _ in $(seq 1 120); do
-  if docker exec "$prefix-app" curl -fsS http://127.0.0.1:8080/actuator/health/readiness 2>/dev/null |
-     python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("status") == "UP" else 1)' 2>/dev/null; then
-    docker exec "$prefix-app" curl -fsS http://127.0.0.1:8080/actuator/health |
-      python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("status") == "UP" else 1)'
-    echo "Production image is ready"
-    exit 0
-  fi
-  if [[ "$(docker inspect "$prefix-app" --format '{{.State.Running}}')" != true ]]; then
-    break
-  fi
-  sleep 2
-done
-docker logs "$prefix-app" >&2
-echo "Production image did not become ready" >&2
-exit 1

@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <configuration>
+    <conversionRule conversionWord="safeMessage" class="com.pikume.back.runtime.RuntimeLogConverter"/>
 
     <!-- 콘솔 출력 설정 -->
     <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
         <encoder>
             <pattern>
-                [%d{yyyy-MM-dd HH:mm:ss}] %highlight(%-5level) [%thread] %cyan(%logger{36}) : %msg%n
+                [%d{yyyy-MM-dd HH:mm:ss}] %highlight(%-5level) [%thread] %cyan(%logger{36}) : %safeMessage%n%nopex
             </pattern>
         </encoder>
     </appender>
@@ -21,7 +22,7 @@
         </rollingPolicy>
         <encoder>
             <pattern>
-                [%d{yyyy-MM-dd HH:mm:ss}] %highlight(%-5level) [%thread] %cyan(%logger{36}) : %msg%n
+                [%d{yyyy-MM-dd HH:mm:ss}] %highlight(%-5level) [%thread] %cyan(%logger{36}) : %safeMessage%n%nopex
             </pattern>
         </encoder>
     </appender>

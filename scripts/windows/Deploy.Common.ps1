@@ -5,7 +5,10 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $script:Repository = 'PikUme/piku-back'
 $script:ImageName = 'ghcr.io/pikume/piku-back'
-$script:DeployerVersion = [version]'1.0.0'
+$script:DeployerVersion = [version]'2.0.0'
+$script:HealthProbe = 'curl -fsS --max-time 5 http://127.0.0.1:${SERVER_PORT:-8080}$1 2>/dev/null || printf PROBE_FAILED'
+$script:QueryPrefix = 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -B --default-character-set=utf8mb4 piku_prod -e "$(printf %s '
+$script:QuerySuffix = ' | base64 -d)"'
 
 function Get-FailureReason {
     param($ErrorRecord)
@@ -22,7 +25,9 @@ function Get-FailureReason {
         'Running configuration changed', 'Infrastructure containers changed', 'Unknown app configuration',
         'Release does not descend from deployed commit', 'Configuration changed', 'Schema fingerprint changed', 'Schema fingerprint unavailable',
         'App health status is not UP', 'App health status missing', 'Previous app verification timed out', 'App health unavailable',
-        'Database query unavailable', 'App replacement failed', 'Image unavailable')
+        'Database query unavailable', 'App replacement failed', 'Image unavailable',
+        'Runtime input unavailable', 'Runtime command failed', 'Runtime target invalid',
+        'Runtime revision changed', 'Runtime not ready', 'Runtime check failed')
     if ($message -eq 'App verification timed out' -and $ErrorRecord.Exception.Data.Contains('LastReason')) {
         $last = $ErrorRecord.Exception.Data['LastReason']
         if ($last -in $allowed -or $last -eq 'Operation failed') { return "$message ($last)" }
@@ -49,9 +54,35 @@ function Invoke-Tool {
 
 function Invoke-Compose {
     param([string[]]$Arguments)
+    $allowed = $false
+    if ($Arguments.Count -eq 3 -and $Arguments[0] -ceq 'config' -and $Arguments[1] -ceq '--hash' -and $Arguments[2] -ceq 'app') { $allowed = $true }
+    if ($Arguments.Count -in @(3, 4) -and $Arguments[0] -ceq 'ps' -and $Arguments[1] -ceq '-q' -and
+        $Arguments[-1] -cin @('app', 'prod-db', 'redis', 'minio') -and ($Arguments.Count -eq 3 -or $Arguments[2] -ceq '-a')) { $allowed = $true }
+    if ($Arguments.Count -eq 2 -and $Arguments[0] -ceq 'pull' -and $Arguments[1] -ceq 'app') { $allowed = $true }
+    if (($Arguments -join ' ') -ceq 'stop -t 120 app' -or
+        ($Arguments -join ' ') -ceq 'up -d --no-deps --no-build --pull never app') { $allowed = $true }
+    if ($Arguments.Count -eq 8 -and ($Arguments[0..4] -join ' ') -ceq 'exec -T app sh -c' -and $Arguments[5] -ceq $script:HealthProbe -and $Arguments[6] -ceq 'sh' -and
+        $Arguments[7] -cin @('/actuator/health', '/actuator/health/readiness')) { $allowed = $true }
+    $queryPattern = '^' + [regex]::Escape($script:QueryPrefix) + '[A-Za-z0-9+/]+={0,2}' + [regex]::Escape($script:QuerySuffix) + '$'
+    if ($Arguments.Count -eq 6 -and ($Arguments[0..4] -join ' ') -ceq 'exec -T prod-db sh -c' -and
+        $Arguments[5] -cmatch $queryPattern) { $allowed = $true }
+    if (($Arguments -join ' ') -ceq 'exec -T prod-db getent hosts prod-db redis minio' -or
+        ($Arguments -join ' ') -ceq 'exec -T redis redis-cli ping') { $allowed = $true }
+    if (-not $allowed) { throw 'Compose operation denied' }
     $prefix = @('compose', '--project-name', 'pikume-prod', '--project-directory', $script:Root,
         '--env-file', (Join-Path $PSScriptRoot 'compose-variables.txt'), '-f', (Join-Path $script:Root 'docker-compose.prod.yml'))
-    Invoke-Tool docker ($prefix + $Arguments)
+    $temporary = @()
+    try {
+        foreach ($name in @('MYSQL_ROOT_PASSWORD', 'MINIO_ROOT_USER', 'MINIO_ROOT_PASSWORD')) {
+            if ([string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($name, 'Process'))) {
+                [Environment]::SetEnvironmentVariable($name, [guid]::NewGuid().ToString('N'), 'Process')
+                $temporary += $name
+            }
+        }
+        Invoke-Tool docker ($prefix + $Arguments)
+    } finally {
+        foreach ($name in $temporary) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
+    }
 }
 
 function Get-ReleaseManifest {
@@ -83,7 +114,7 @@ function Get-ReleaseManifest {
     if ($manifest.schemaVersion -ne 1 -or $manifest.version -cne $Tag.Substring(1) -or
         $manifest.image -cne $script:ImageName -or $manifest.digest -notmatch '^sha256:[a-f0-9]{64}$' -or
         $manifest.commit -cne $object.sha -or $manifest.minimumDeployerVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or
-        [version]$manifest.minimumDeployerVersion -gt $script:DeployerVersion -or
+        $manifest.minimumDeployerVersion -cne $script:DeployerVersion.ToString() -or
         $manifest.deploymentMode -notin @('AUTO', 'MAINTENANCE') -or $manifest.migrations -isnot [array]) {
         throw 'Invalid or unsupported deployment manifest'
     }
@@ -139,6 +170,7 @@ function Get-AppConfigHash {
 
 function Assert-App {
     param($Manifest, [switch]$Proxied)
+    $null = Confirm-AppRuntime $Manifest $script:ExpectedRuntimeRevision
     $imageId = Assert-Image $Manifest
     $app = Get-ServiceContainer 'app'
     if ($app.Image -cne $imageId) { throw 'Image binding mismatch' }
@@ -146,7 +178,7 @@ function Assert-App {
         throw 'App health status missing'
     }
     if ($app.State.Health.Status -ne 'healthy') { throw 'App image or health mismatch' }
-    $probe = 'curl -fsS --max-time 5 http://127.0.0.1:${SERVER_PORT:-8080}$1 2>/dev/null || printf PROBE_FAILED'
+    $probe = $script:HealthProbe
     foreach ($path in @('/actuator/health', '/actuator/health/readiness')) {
         $body = Invoke-Compose @('exec', '-T', 'app', 'sh', '-c', $probe, 'sh', $path)
         if ($body -ceq 'PROBE_FAILED') { throw 'App health unavailable' }
@@ -175,7 +207,7 @@ function Assert-Ancestry {
 function Invoke-DatabaseQuery {
     param([string]$Query)
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Query))
-    $command = 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -B --default-character-set=utf8mb4 piku_prod -e "$(printf %s ' + $encoded + ' | base64 -d)"'
+    $command = $script:QueryPrefix + $encoded + $script:QuerySuffix
     try { Invoke-Compose @('exec', '-T', 'prod-db', 'sh', '-c', $command) }
     catch { throw 'Database query unavailable' }
 }
@@ -264,7 +296,8 @@ function Get-Hmac {
 }
 
 function Assert-ObjectRead {
-    if (-not $env:MINIO_PROBE_KEY -or -not $env:STORAGE_BUCKET -or -not $env:STORAGE_ACCESS_KEY -or -not $env:STORAGE_SECRET_KEY) {
+    param([hashtable]$Values)
+    if (-not $env:MINIO_PROBE_KEY -or -not $env:STORAGE_BUCKET -or -not $Values.STORAGE_ACCESS_KEY -or -not $Values.STORAGE_SECRET_KEY) {
         throw 'Object probe configuration missing'
     }
     if ($env:MINIO_PROBE_KEY.Split('/') -contains '..' -or $env:MINIO_PROBE_KEY.Split('/') -contains '.') { throw 'Invalid object key' }
@@ -280,28 +313,33 @@ function Assert-ObjectRead {
     $canonical = @('GET', $path, '', $headers, $signed, $empty) -join [char]10
     $scope = "$date/us-east-1/s3/aws4_request"
     $toSign = @('AWS4-HMAC-SHA256', $stamp, $scope, (Get-Sha256 $canonical)) -join [char]10
-    $signingKey = [Text.Encoding]::UTF8.GetBytes('AWS4' + $env:STORAGE_SECRET_KEY)
+    $signingKey = [Text.Encoding]::UTF8.GetBytes('AWS4' + $Values.STORAGE_SECRET_KEY)
     foreach ($part in @($date, 'us-east-1', 's3', 'aws4_request')) { $signingKey = Get-Hmac $signingKey $part }
     $signature = [Convert]::ToHexString((Get-Hmac $signingKey $toSign)).ToLowerInvariant()
-    $auth = "AWS4-HMAC-SHA256 Credential=$env:STORAGE_ACCESS_KEY/$scope, SignedHeaders=$signed, Signature=$signature"
+    $auth = "AWS4-HMAC-SHA256 Credential=$($Values.STORAGE_ACCESS_KEY)/$scope, SignedHeaders=$signed, Signature=$signature"
     $client = [Net.Http.HttpClient]::new()
     $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, "http://127.0.0.1:9000$path")
+    $timeout = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(15))
     try {
-        $client.Timeout = [TimeSpan]::FromSeconds(15)
+        $client.Timeout = [Threading.Timeout]::InfiniteTimeSpan
         [void]$request.Headers.TryAddWithoutValidation('Authorization', $auth)
         [void]$request.Headers.TryAddWithoutValidation('x-amz-content-sha256', $empty)
         [void]$request.Headers.TryAddWithoutValidation('x-amz-date', $stamp)
         $request.Headers.Range = [Net.Http.Headers.RangeHeaderValue]::new(0, 0)
-        try { $response = $client.Send($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead) }
+        try { $response = $client.Send($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $timeout.Token) }
         catch { throw 'Object read failed' }
         try {
             if ([int]$response.StatusCode -notin @(200, 206)) { throw 'Object read failed' }
             try {
-                $stream = $response.Content.ReadAsStream()
-                try { if ($stream.ReadByte() -lt 0) { throw 'Probe object is empty' } } finally { $stream.Dispose() }
+                $stream = $response.Content.ReadAsStream($timeout.Token)
+                try {
+                    $buffer = [byte[]]::new(1)
+                    $read = $stream.ReadAsync($buffer, 0, 1, $timeout.Token).GetAwaiter().GetResult()
+                    if ($read -ne 1) { throw 'Probe object is empty' }
+                } finally { $stream.Dispose() }
             } catch { throw 'Object read failed' }
         } finally { $response.Dispose() }
-    } finally { $request.Dispose(); $client.Dispose() }
+    } finally { $timeout.Dispose(); $request.Dispose(); $client.Dispose() }
 }
 
 function Assert-Infrastructure {
@@ -322,7 +360,6 @@ function Assert-Infrastructure {
     $null = Invoke-Compose @('exec', '-T', 'prod-db', 'getent', 'hosts', 'prod-db', 'redis', 'minio')
     $pong = Invoke-Compose @('exec', '-T', 'redis', 'redis-cli', 'ping')
     if ($pong.Trim() -cne 'PONG') { throw 'Redis unavailable' }
-    Assert-ObjectRead
 }
 
 function Write-State {
@@ -340,7 +377,10 @@ function Wait-App {
     $lastReason = 'Operation failed'
     do {
         try { Assert-App $Manifest -Proxied; return }
-        catch { $lastReason = Get-FailureReason $_ }
+        catch {
+            $lastReason = Get-FailureReason $_
+            if ($lastReason -in @('Runtime input unavailable', 'Runtime revision changed', 'Runtime target invalid', 'Runtime command failed')) { throw }
+        }
         if ([DateTime]::UtcNow -ge $until) { break }
         Start-Sleep -Seconds 5
     } while ([DateTime]::UtcNow -lt $until)
@@ -351,6 +391,8 @@ function Wait-App {
 
 function Set-App {
     param($Manifest)
+    $inputValues = Get-RuntimeInput
+    if ($inputValues.Revision -cne $script:ExpectedRuntimeRevision) { throw 'Runtime revision changed' }
     $env:APP_IMAGE = Get-ImageReference $Manifest
     try { $null = Invoke-Compose @('up', '-d', '--no-deps', '--no-build', '--pull', 'never', 'app') }
     catch { throw 'App replacement failed' }
@@ -358,6 +400,7 @@ function Set-App {
 
 function Assert-ReplacementTarget {
     param($Previous, $Target, [string]$PreviousHash)
+    if ((Get-AppConfigHash (Get-ImageReference $Previous)) -cne $PreviousHash) { throw 'Recorded configuration changed' }
     $app = Get-ServiceContainer 'app' -IncludeStopped
     $previousId = Assert-Image $Previous
     $targetId = Assert-Image $Target
@@ -396,6 +439,7 @@ function Assert-InfraIdentity {
 }
 
 function Wait-PendingReady {
+    param($Previous, $Target, [switch]$Expired, [long]$GraceUntil)
     $until = [DateTime]::UtcNow.AddSeconds(60)
     do {
         $app = Get-ServiceContainer 'app' -IncludeStopped
@@ -404,6 +448,18 @@ function Wait-PendingReady {
             throw 'App health status missing'
         }
         $status = $app.State.Health.Status
+        if ($Previous -and $Target) {
+            $isTarget = $app.Image -ceq (Assert-Image $Target)
+            if (-not $isTarget -and $app.Image -cne (Assert-Image $Previous)) { throw 'Unknown app configuration' }
+            $manifest = if ($isTarget) { $Target } else { $Previous }
+            if ($Expired -and -not $isTarget -and $status -ne 'healthy') { throw 'Previous app verification timed out' }
+            if ($Expired -and $isTarget -and $status -ne 'healthy') {
+                if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -ge $GraceUntil) { return $status }
+                $null = Confirm-AppRuntime $manifest $script:ExpectedRuntimeRevision
+                return 'restarting'
+            }
+            $null = Confirm-AppRuntime $manifest $script:ExpectedRuntimeRevision
+        }
         if ($status -ne 'starting') { return $status }
         if ([DateTime]::UtcNow -ge $until) { return 'starting' }
         Start-Sleep -Seconds 5

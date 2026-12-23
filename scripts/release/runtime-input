@@ -1,0 +1,4 @@
+#!/bin/sh
+# 컨테이너 내부의 일회성 기동 입력에 접근한다.
+# 입력은 표준 입력으로만 전달하고 결과에 비밀값을 출력하지 않는다.
+exec java -jar /app/app.jar --runtime-input "$@"
