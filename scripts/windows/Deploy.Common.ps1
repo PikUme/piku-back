@@ -452,13 +452,26 @@ function Wait-PendingReady {
             $isTarget = $app.Image -ceq (Assert-Image $Target)
             if (-not $isTarget -and $app.Image -cne (Assert-Image $Previous)) { throw 'Unknown app configuration' }
             $manifest = if ($isTarget) { $Target } else { $Previous }
-            if ($Expired -and -not $isTarget -and $status -ne 'healthy') { throw 'Previous app verification timed out' }
-            if ($Expired -and $isTarget -and $status -ne 'healthy') {
-                if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -ge $GraceUntil) { return $status }
+            if ($Expired -and $status -ne 'healthy') {
+                if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -ge $GraceUntil) {
+                    if (-not $isTarget) { throw 'Previous app verification timed out' }
+                    return $status
+                }
                 $null = Confirm-AppRuntime $manifest $script:ExpectedRuntimeRevision
                 return 'restarting'
             }
-            $null = Confirm-AppRuntime $manifest $script:ExpectedRuntimeRevision
+            $delivered = $false
+            $null = Confirm-AppRuntime $manifest $script:ExpectedRuntimeRevision -Delivered ([ref]$delivered)
+            if ($delivered) {
+                Assert-SameRuntimeTarget $manifest @{ Id = $app.Id; StartedAt = $app.State.StartedAt }
+                $after = Get-ServiceContainer 'app' -IncludeStopped
+                if ($after.Id -cne $app.Id -or $after.Image -cne $app.Image -or
+                    $after.State.StartedAt -cne $app.State.StartedAt -or -not $after.State.Running) { throw 'Runtime target invalid' }
+                if (-not $after.State.ContainsKey('Health') -or -not $after.State.Health -or
+                    -not $after.State.Health.ContainsKey('Status')) { throw 'App health status missing' }
+                $status = $after.State.Health.Status
+                if ($status -ne 'healthy') { return 'restarting' }
+            }
         }
         if ($status -ne 'starting') { return $status }
         if ([DateTime]::UtcNow -ge $until) { return 'starting' }

@@ -20,7 +20,8 @@ $script:candidateHealth = 'healthy'
 $script:previousHealth = 'healthy'
 $script:candidateStarted = [DateTimeOffset]::UtcNow.AddHours(-1)
 function Confirm-AppRuntime {
-    param($Manifest, [string]$ExpectedRevision, [switch]$Establish)
+    param($Manifest, [string]$ExpectedRevision, [switch]$Establish, [ref]$Delivered)
+    if ($null -ne $Delivered) { $Delivered.Value = $false }
     $script:runtimeCalls++
     if ($script:runtimeFailure -and $Manifest.version -eq '1.1.0') { throw 'Runtime command failed' }
     if ($script:previousRuntimeFailure -and $Manifest.version -eq '1.0.0') { throw 'Runtime command failed' }
@@ -477,10 +478,23 @@ try {
     $actual.pending = $script:new
     $actual.pendingInfra = 'db,redis,minio'
     $actual.pendingSince = [DateTimeOffset]::UtcNow.AddMinutes(-20).ToUnixTimeSeconds()
-    $actual['pendingGraceUntil'] = [DateTimeOffset]::UtcNow.AddSeconds(-1).ToUnixTimeSeconds()
+    $actual['pendingGraceUntil'] = $null
     Write-State $actual
     $script:sim.live = 'old'
     $script:previousHealth = 'unhealthy'
+    $script:candidateStarted = [DateTimeOffset]::UtcNow
+    $script:previousRuntimeFailure = $true
+    Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.live -eq 'old') 'Restarted previous app was replaced'
+    $actual = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+    $previousGrace = $actual.pendingGraceUntil
+    Assert-That (-not $actual.hold -and $previousGrace -gt [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) 'Previous startup did not receive grace'
+    $script:previousRuntimeFailure = $false
+    $script:candidateStarted = [DateTimeOffset]::UtcNow.AddSeconds(1)
+    Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.live -eq 'old') 'Previous startup was interrupted'
+    $actual = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+    Assert-That ($actual.pendingGraceUntil -eq $previousGrace -and -not $actual.hold) 'Restart extended previous startup grace'
+    $actual.pendingGraceUntil = [DateTimeOffset]::UtcNow.AddSeconds(-1).ToUnixTimeSeconds()
+    Write-State $actual
     $script:previousRuntimeFailure = $true
     Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.live -eq 'old') 'Unhealthy previous app was replaced'
     $actual = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable

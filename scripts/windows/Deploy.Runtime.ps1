@@ -85,6 +85,10 @@ function Get-TrustedAppTarget {
     if ($app.Image -cne $imageId -or $app.Config.Labels['com.docker.compose.config-hash'] -cne $hash -or
         $app.Id -cnotmatch '^[a-f0-9]{64}$') { throw 'Runtime target invalid' }
     if (-not $app.State.StartedAt) { throw 'Runtime target invalid' }
+    if (-not $app.ContainsKey('NetworkSettings') -or -not $app.NetworkSettings -or
+        -not $app.NetworkSettings.ContainsKey('Networks') -or -not $app.NetworkSettings.Networks) { throw 'Runtime target invalid' }
+    $networks = @($app.NetworkSettings.Networks.Keys)
+    if ($networks.Count -ne 1 -or $networks[0] -cne 'pikume-prod_default') { throw 'Runtime target invalid' }
     return @{ Id = $app.Id; StartedAt = $app.State.StartedAt }
 }
 
@@ -112,7 +116,8 @@ function Get-RuntimeStatus {
 }
 
 function Confirm-AppRuntime {
-    param($Manifest, [string]$ExpectedRevision, [switch]$Establish)
+    param($Manifest, [string]$ExpectedRevision, [switch]$Establish, [ref]$Delivered)
+    if ($null -ne $Delivered) { $Delivered.Value = $false }
     $target = Get-TrustedAppTarget $Manifest
     $status = Get-RuntimeStatus $Manifest $target
     if ($status -eq 'WAITING' -or $Establish) {
@@ -122,6 +127,7 @@ function Confirm-AppRuntime {
             Assert-SameRuntimeTarget $Manifest $target
             Invoke-RuntimeCommand $target.Id 'send' $inputValues.Json
             $status = Get-RuntimeStatus $Manifest $target -AfterSend
+            if ($null -ne $Delivered) { $Delivered.Value = $true }
         }
         $ExpectedRevision = $inputValues.Revision
     }

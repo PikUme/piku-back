@@ -40,6 +40,23 @@ function New-TestInput {
     }
 }
 
+function Assert-Image { param($Manifest) return 'image' }
+function Get-AppConfigHash { param($Reference) return 'hash' }
+function Get-ImageReference { param($Manifest) return 'reference' }
+function Get-ServiceContainer { param($Service) return $script:networkApp }
+$script:networkApp = @{
+    Id = 'b' * 64
+    Image = 'image'
+    Config = @{ Labels = @{ 'com.docker.compose.config-hash' = 'hash' } }
+    State = @{ StartedAt = [DateTimeOffset]::UtcNow }
+    NetworkSettings = @{ Networks = @{ 'pikume-prod_default' = @{} } }
+}
+Assert-That ((Get-TrustedAppTarget @{}).Id -ceq ('b' * 64)) 'Default network was rejected'
+foreach ($networks in @(@{}, @{ other = @{} }, @{ 'pikume-prod_default' = @{}; other = @{} })) {
+    $script:networkApp.NetworkSettings.Networks = $networks
+    Assert-Failure { Get-TrustedAppTarget @{} } 'Runtime target invalid'
+}
+
 $script:providerCalls = 0
 $script:values = New-TestInput
 $script:RuntimeProvider = { $script:providerCalls++; return $script:values }
@@ -73,6 +90,7 @@ $script:target = @{ Id = 'b' * 64; StartedAt = 'first' }
 $script:status = 'a' * 64
 $script:commands = @()
 $script:checkFails = $false
+$script:healthAfterSend = $null
 function Get-TrustedAppTarget { param($Manifest) return $script:target.Clone() }
 function Invoke-RuntimeCommand {
     param([string]$ContainerId, [string]$Command, [string]$Json)
@@ -82,6 +100,7 @@ function Invoke-RuntimeCommand {
     if ($Command -eq 'send') {
         Assert-That ((ConvertFrom-Json -InputObject $Json -AsHashtable).RUNTIME_REVISION -ceq ('a' * 64)) 'Unexpected input'
         $script:status = 'a' * 64
+        if ($script:healthAfterSend) { $script:networkApp.State.Health.Status = $script:healthAfterSend }
     }
     if ($Command -eq 'check' -and $script:checkFails) { throw 'Runtime command failed' }
 }
@@ -97,6 +116,21 @@ $script:status = 'WAITING'
 $script:commands = @()
 $null = Confirm-AppRuntime @{} $script:ExpectedRuntimeRevision
 Assert-That ($script:providerCalls -eq 2 -and ($script:commands -join ',') -ceq 'status,send,status') 'Restart input was not sent once'
+$script:networkApp = @{
+    Id = $script:target.Id
+    Image = 'image'
+    State = @{ Running = $true; StartedAt = $script:target.StartedAt; Health = @{ Status = 'unhealthy' } }
+}
+foreach ($health in @('unhealthy', 'healthy')) {
+    $script:networkApp.State.Health.Status = 'unhealthy'
+    $script:healthAfterSend = $health
+    $script:status = 'WAITING'
+    $script:commands = @()
+    $result = Wait-PendingReady @{} @{}
+    $expected = if ($health -eq 'healthy') { 'healthy' } else { 'restarting' }
+    Assert-That ($result -ceq $expected -and ($script:commands -join ',') -ceq 'status,send,status') 'Health was not refreshed after input'
+}
+$script:healthAfterSend = $null
 $script:objectChecks = 0
 function Assert-ObjectRead {
     param([hashtable]$Values)

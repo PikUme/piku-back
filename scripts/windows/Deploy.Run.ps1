@@ -146,7 +146,8 @@ function Invoke-Deployment {
                 Assert-Migrations $state.current -VerifiedBaseline
                 Assert-ReplacementTarget $state.current $target $state.configHash
                 $observedApp = Get-ServiceContainer 'app' -IncludeStopped
-                if ($expired -and $observedApp.State.Running -and $observedApp.Image -ceq (Assert-Image $target) -and
+                if ($expired -and $observedApp.State.Running -and
+                    $observedApp.Image -cin @((Assert-Image $target), (Assert-Image $state.current)) -and
                     $observedApp.State.Health.Status -ne 'healthy' -and -not $state['pendingGraceUntil']) {
                     try { $started = ([DateTimeOffset]$observedApp.State.StartedAt).ToUnixTimeSeconds() }
                     catch { throw 'Runtime target invalid' }
