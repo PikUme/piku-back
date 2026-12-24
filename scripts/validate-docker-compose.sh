@@ -246,6 +246,7 @@ assert all(set(service["networks"]) == {"default"} for service in services.value
 app = services["app"]
 assert app["image"].startswith("example.invalid/piku-back@sha256:")
 assert app["environment"]["PROD_DB_URL"] == "jdbc:mysql://prod-db:3306/piku_prod"
+assert "SPRING_FLYWAY_ENABLED" not in app["environment"]
 assert app["environment"]["REDIS_URL"] == "redis://redis:6379"
 assert app["environment"]["SERVER_TO_S3_URL"] == "http://minio:9000"
 assert "healthcheck" in app

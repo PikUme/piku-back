@@ -1,42 +1,42 @@
 # 배포 진입점에서 불러오는 공통 검사 함수를 정의한다.
-# 릴리스 이미지와 DB·Redis·MinIO 연결 및 데이터 상태를 확인한다.
+# 릴리스 이미지와 기존 인프라 연결을 확인한다.
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $script:Repository = 'PikUme/piku-back'
 $script:ImageName = 'ghcr.io/pikume/piku-back'
-$script:DeployerVersion = [version]'2.0.0'
 $script:AppKeys = @('PROD_DB_USERNAME', 'PROD_DB_PASSWORD', 'STORAGE_ACCESS_KEY', 'STORAGE_SECRET_KEY',
     'JWT_KEY', 'ADMIN_OTP_ENCRYPTION_KEY', 'DISCORD_WEBHOOK_URL', 'OUTBOUNDEMAIL_APIKEY')
 $script:AppRuntimeValues = $null
 $script:AppRuntimeOriginal = $null
 
+
+# 외부 도구의 출력과 인증정보를 배포 기록에 남기지 않는다.
 function Get-FailureReason {
     param($ErrorRecord)
     $message = $ErrorRecord.Exception.Message
     $allowed = @('docker failed', 'gh failed', 'Release is not published and immutable',
         'Release asset is not bound to a digest', 'Release asset digest mismatch',
-        'Invalid or unsupported deployment manifest', 'Image binding mismatch',
-        'Unexpected service container', 'Expected exactly one service container',
-        'Unexpected data mount', 'Unexpected volume name', 'Unexpected bind source',
-        'Unexpected infrastructure network', 'Unexpected infrastructure image', 'Redis unavailable',
-        'Object read failed', 'Probe object is empty', 'Migration changes require maintenance',
-        'Unexpected Flyway history', 'App image or health mismatch', 'Proxied API unavailable',
-        'Proxied API response invalid', 'App verification timed out', 'Recorded configuration changed',
-        'Running configuration changed', 'Infrastructure containers changed', 'Unknown app configuration',
-        'Release does not descend from deployed commit', 'Configuration changed', 'Schema fingerprint changed', 'Schema fingerprint unavailable',
-        'App health status is not UP', 'App health status missing', 'Previous app verification timed out', 'App health unavailable',
-        'Database query unavailable', 'App replacement failed', 'Image unavailable',
-        'App runtime unavailable', 'Firebase path missing', 'App database read failed', 'Compose operation denied',
-        'Migration runner unavailable', 'Migration already running', 'Migration result unknown', 'Invalid migration sequence',
-        'Previous app container changed', 'Previous app restart failed', 'Flyway history changed')
+        'Invalid or unsupported deployment manifest', 'Invalid release tag', 'Invalid tag target',
+        'Image binding mismatch', 'Image unavailable', 'Unexpected service container',
+        'Expected exactly one service container', 'Unexpected data mount', 'Unexpected volume name',
+        'Unexpected bind source', 'Unexpected infrastructure network', 'Unexpected infrastructure image',
+        'Redis unavailable', 'Object read failed', 'Probe object is empty', 'Object probe configuration missing',
+        'Invalid object key', 'App image or health mismatch', 'App health status missing',
+        'App health status is not UP', 'App health unavailable', 'Proxied API unavailable',
+        'Proxied API response invalid', 'App verification timed out', 'Running configuration changed',
+        'Release does not descend from deployed commit', 'App replacement failed',
+        'App runtime unavailable', 'Firebase path missing', 'App database read failed',
+        'Compose operation denied', 'Initial release tag required', 'Invalid deployment record',
+        'Release is not newer')
     if ($message -eq 'App verification timed out' -and $ErrorRecord.Exception.Data.Contains('LastReason')) {
         $last = $ErrorRecord.Exception.Data['LastReason']
-        if ($last -in $allowed -or $last -eq 'Operation failed') { return "$message ($last)" }
+        if ($last -in $allowed) { return "$message ($last)" }
     }
     if ($message -in $allowed) { return $message }
     return 'Operation failed'
 }
+
 
 function Invoke-Tool {
     param([string]$Tool, [string[]]$Arguments)
@@ -104,33 +104,26 @@ function Clear-AppRuntime {
 function Invoke-Compose {
     param([string[]]$Arguments)
     $command = $Arguments -join ' '
-    $allowed = $command -ceq 'config --hash app' -or $command -ceq 'pull app' -or
-        $command -ceq 'stop -t 120 app' -or $command -ceq 'up -d --no-deps --no-build --pull never app'
-    if ($Arguments.Count -in @(3, 4) -and $Arguments[0] -ceq 'ps' -and $Arguments[1] -ceq '-q' -and
-        $Arguments[-1] -cin @('app', 'prod-db', 'redis', 'minio') -and ($Arguments.Count -eq 3 -or $Arguments[2] -ceq '-a')) { $allowed = $true }
+    $allowed = $command -cin @('config --hash app', 'pull app', 'up -d --no-deps --no-build --pull never app',
+        'exec -T prod-db getent hosts prod-db redis minio', 'exec -T redis redis-cli ping')
+    if ($Arguments.Count -eq 3 -and ($Arguments[0..1] -join ' ') -ceq 'ps -q' -and
+        $Arguments[2] -cin @('app', 'prod-db', 'redis', 'minio')) { $allowed = $true }
     if ($Arguments.Count -eq 8 -and ($Arguments[0..4] -join ' ') -ceq 'exec -T app sh -c' -and
-        $Arguments[5] -ceq 'curl -fsS --max-time 5 http://127.0.0.1:$' + '{SERVER_PORT:-8080}$1 2>/dev/null || printf PROBE_FAILED' -and
+        $Arguments[5] -ceq 'curl -fsS --max-time 5 http://127.0.0.1:${SERVER_PORT:-8080}$1 2>/dev/null || printf PROBE_FAILED' -and
         $Arguments[6] -ceq 'sh' -and $Arguments[7] -cin @('/actuator/health', '/actuator/health/readiness')) { $allowed = $true }
-    $queryPattern = '^' + [regex]::Escape('MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -B --default-character-set=utf8mb4 piku_prod -e "$(printf %s ') +
-        '[A-Za-z0-9+/]+={0,2}' + [regex]::Escape(' | base64 -d)"')
-    if ($Arguments.Count -eq 6 -and ($Arguments[0..4] -join ' ') -ceq 'exec -T prod-db sh -c' -and $Arguments[5] -cmatch $queryPattern) { $allowed = $true }
-    if ($command -ceq 'exec -T prod-db getent hosts prod-db redis minio' -or
-        $command -ceq 'exec -T redis redis-cli ping') { $allowed = $true }
     if (-not $allowed) { throw 'Compose operation denied' }
-    if ($command -in @('pull app', 'stop -t 120 app', 'up -d --no-deps --no-build --pull never app') -and
-        $null -eq $script:AppRuntimeValues) { throw 'App runtime unavailable' }
-    if ($command -in @('stop -t 120 app', 'up -d --no-deps --no-build --pull never app')) { Assert-FirebasePath }
+    if ($command -cin @('pull app', 'up -d --no-deps --no-build --pull never app') -and $null -eq $script:AppRuntimeValues) {
+        throw 'App runtime unavailable'
+    }
+    if ($command -ceq 'up -d --no-deps --no-build --pull never app') { Assert-FirebasePath }
     $prefix = @('compose', '--project-name', 'pikume-prod', '--project-directory', $script:Root,
         '--env-file', (Join-Path $PSScriptRoot 'compose-variables.txt'), '-f', (Join-Path $script:Root 'docker-compose.prod.yml'))
     $temporary = @()
     try {
-        $defaults = @{}
-        foreach ($key in $script:AppKeys) { $defaults[$key] = 'unused-compose-readonly' }
-        $defaults['FIREBASE_CREDENTIALS_PATH'] = '/unused-compose-readonly/firebase.json'
-        foreach ($key in @('MYSQL_ROOT_PASSWORD', 'MINIO_ROOT_USER', 'MINIO_ROOT_PASSWORD')) { $defaults[$key] = 'unused-compose-readonly' }
-        foreach ($name in $defaults.Keys) {
+        # 읽기 전용 Compose 평가에만 필요한 인프라 관리자 자리표시자다.
+        foreach ($name in @('MYSQL_ROOT_PASSWORD', 'MINIO_ROOT_USER', 'MINIO_ROOT_PASSWORD')) {
             if ([string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($name, 'Process'))) {
-                [Environment]::SetEnvironmentVariable($name, $defaults[$name], 'Process')
+                [Environment]::SetEnvironmentVariable($name, 'unused-compose-readonly', 'Process')
                 $temporary += $name
             }
         }
@@ -139,6 +132,8 @@ function Invoke-Compose {
         foreach ($name in $temporary) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
     }
 }
+
+# 정식 릴리스의 태그, 커밋, 명세와 이미지 참조를 대조한다.
 
 function Get-ReleaseManifest {
     param([string]$Tag)
@@ -151,12 +146,11 @@ function Get-ReleaseManifest {
     if ($assets.Count -ne 1 -or $assets[0].state -ne 'uploaded' -or $assets[0].digest -notmatch '^sha256:[a-f0-9]{64}$') {
         throw 'Release asset is not bound to a digest'
     }
-    $ref = (Invoke-Tool gh @('api', "repos/$script:Repository/git/ref/tags/$Tag")) | ConvertFrom-Json -AsHashtable
-    $object = $ref.object
+    $object = ((Invoke-Tool gh @('api', "repos/$script:Repository/git/ref/tags/$Tag")) | ConvertFrom-Json -AsHashtable).object
     for ($i = 0; $object.type -eq 'tag' -and $i -lt 8; $i++) {
         $object = ((Invoke-Tool gh @('api', "repos/$script:Repository/git/tags/$($object.sha)")) | ConvertFrom-Json -AsHashtable).object
     }
-    if ($object.type -ne 'commit' -or $object.sha -notmatch '^[a-f0-9]{40}$') { throw 'Invalid tag target' }
+    if ($object.type -ne 'commit' -or $object.sha -cnotmatch '^[a-f0-9]{40}$') { throw 'Invalid tag target' }
     $dir = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
     [void][IO.Directory]::CreateDirectory($dir)
     try {
@@ -166,23 +160,10 @@ function Get-ReleaseManifest {
         if ($hash -cne $assets[0].digest) { throw 'Release asset digest mismatch' }
         $manifest = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
     } finally { Remove-Item -LiteralPath $dir -Recurse -Force }
-    if ($manifest.schemaVersion -ne 1 -or $manifest.version -cne $Tag.Substring(1) -or
-        $manifest.image -cne $script:ImageName -or $manifest.digest -notmatch '^sha256:[a-f0-9]{64}$' -or
-        $manifest.commit -cne $object.sha -or $manifest.minimumDeployerVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or
-        [version]$manifest.minimumDeployerVersion -gt $script:DeployerVersion -or
-        $manifest.deploymentMode -notin @('AUTO', 'MAINTENANCE') -or $manifest.migrations -isnot [array]) {
-        throw 'Invalid or unsupported deployment manifest'
-    }
-    $seen = @{}
-    foreach ($migration in $manifest.migrations) {
-        if ($migration.version -notmatch '^[0-9]+(\.[0-9]+)*$' -or $seen.ContainsKey([string]$migration.version) -or
-            ($migration.checksum -isnot [long] -and $migration.checksum -isnot [int]) -or $migration.checksum -lt [int]::MinValue -or $migration.checksum -gt [int]::MaxValue) {
-            throw 'Invalid migration metadata'
-        }
-        if ([version]$manifest.minimumDeployerVersion -ge [version]'2.0.0' -or $migration.Contains('script')) { Assert-MigrationScript $migration }
-        if ([version]$manifest.minimumDeployerVersion -ge [version]'2.0.0' -or $migration.Contains('sha256')) { Assert-MigrationFingerprint $migration }
-        $seen[[string]$migration.version] = $true
-    }
+    if ($manifest -isnot [Collections.IDictionary] -or $manifest.Count -ne 5 -or
+        $manifest.schemaVersion -ne 2 -or $manifest.version -cne $Tag.Substring(1) -or
+        $manifest.image -cne $script:ImageName -or $manifest.digest -cnotmatch '^sha256:[a-f0-9]{64}$' -or
+        $manifest.commit -cne $object.sha) { throw 'Invalid or unsupported deployment manifest' }
     return $manifest
 }
 
@@ -206,13 +187,11 @@ function Assert-Image {
 }
 
 function Get-ServiceContainer {
-    param([string]$Service, [switch]$IncludeStopped)
-    $options = @('ps', '-q')
-    if ($IncludeStopped) { $options += '-a' }
-    $id = (Invoke-Compose ($options + $Service)).Trim()
+    param([string]$Service)
+    $id = (Invoke-Compose @('ps', '-q', $Service)).Trim()
     if ($id -notmatch '^[a-f0-9]{12,64}$') { throw 'Expected exactly one service container' }
     $container = @((Invoke-Tool docker @('container', 'inspect', $id)) | ConvertFrom-Json -AsHashtable)[0]
-    if (-not $container.Config.Labels -or (-not $IncludeStopped -and -not $container.State.Running) -or $container.Config.Labels['com.docker.compose.project'] -cne 'pikume-prod' -or
+    if (-not $container.Config.Labels -or -not $container.State.Running -or $container.Config.Labels['com.docker.compose.project'] -cne 'pikume-prod' -or
         $container.Config.Labels['com.docker.compose.service'] -cne $Service) { throw 'Unexpected service container' }
     return $container
 }
@@ -262,109 +241,6 @@ function Assert-Ancestry {
     }
 }
 
-function Invoke-DatabaseQuery {
-    param([string]$Query)
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Query))
-    $command = 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -B --default-character-set=utf8mb4 piku_prod -e "$(printf %s ' + $encoded + ' | base64 -d)"'
-    try { Invoke-Compose @('exec', '-T', 'prod-db', 'sh', '-c', $command) }
-    catch { throw 'Database query unavailable' }
-}
-
-function Assert-MigrationScript {
-    param($Migration)
-    if (-not $Migration.Contains('script') -or $Migration['script'] -isnot [string] -or
-        $Migration['script'] -cnotmatch '^(?:[^/\\\r\n\t]+/)*V[0-9]+(?:[._][0-9]+)*__[^/\\\r\n\t]+\.sql$' -or
-        @($Migration['script'].Split('/') | Where-Object { $_ -in @('.', '..') }).Count -gt 0) {
-        throw 'Invalid migration sequence'
-    }
-}
-
-function Assert-MigrationFingerprint {
-    param($Migration)
-    if (-not $Migration.Contains('sha256') -or $Migration['sha256'] -isnot [string] -or
-        $Migration['sha256'] -cnotmatch '^[a-f0-9]{64}$') { throw 'Invalid migration sequence' }
-}
-
-function Assert-Migrations {
-    param($Manifest, [switch]$VerifiedBaseline, $Candidate, [string]$ExpectedHistoryHash, [string]$PrefixHistoryHash,
-        [int]$PrefixCount, [switch]$ReturnHistoryHash)
-    $rows = Invoke-DatabaseQuery 'SELECT version, type, checksum, success, script FROM flyway_schema_history ORDER BY installed_rank'
-    $lines = @($rows.Split([char]10) | ForEach-Object { $_.TrimEnd([char]13) })
-    $actual = @{}
-    $scripts = @{}
-    foreach ($line in $lines) {
-        $parts = $line.Trim().Split([char]9)
-        if ($parts.Count -ne 5 -or $parts[0] -notmatch '^[0-9]+(\.[0-9]+)*$' -or
-            $parts[3] -ne '1' -or $actual.ContainsKey($parts[0])) { throw 'Unexpected Flyway history' }
-        if ($parts[1] -ceq 'BASELINE' -and $parts[0] -ceq '1' -and $parts[2] -ceq 'NULL' -and $VerifiedBaseline) {
-            $actual[$parts[0]] = $null
-        } elseif ($parts[1] -ceq 'SQL' -and $parts[2] -match '^-?[0-9]+$' -and $parts[4]) {
-            $actual[$parts[0]] = [int]$parts[2]
-            $scripts[$parts[0]] = $parts[4]
-        } else { throw 'Unexpected Flyway history' }
-    }
-    if ($actual.Count -ne $Manifest.migrations.Count) { throw 'Migration changes require maintenance' }
-    for ($i = 0; $i -lt $lines.Count; $i++) {
-        if ($lines[$i].Split([char]9)[0] -cne [string]$Manifest.migrations[$i].version) { throw 'Flyway history changed' }
-    }
-    $historyHash = Get-Sha256 ($lines -join [char]10)
-    if ($ExpectedHistoryHash -and $historyHash -cne $ExpectedHistoryHash) { throw 'Flyway history changed' }
-    if ($PrefixHistoryHash) {
-        if ($PrefixCount -lt 1 -or $PrefixCount -gt $lines.Count -or
-            (Get-Sha256 ($lines[0..($PrefixCount - 1)] -join [char]10)) -cne $PrefixHistoryHash) { throw 'Flyway history changed' }
-    }
-    $candidateScripts = @{}
-    if ($Candidate) {
-        foreach ($migration in $Candidate.migrations) {
-            Assert-MigrationScript $migration
-            $candidateScripts[[string]$migration.version] = $migration.script
-        }
-    }
-    foreach ($migration in $Manifest.migrations) {
-        $version = [string]$migration.version
-        if (-not $actual.ContainsKey($version) -or
-            ($null -ne $actual[$version] -and $actual[$version] -ne $migration.checksum) -or
-            ($null -eq $actual[$version] -and (-not $VerifiedBaseline -or $version -cne '1'))) {
-            throw 'Migration changes require maintenance'
-        }
-        if ($null -ne $actual[$version]) {
-            if (($migration.Contains('script') -and $scripts[$version] -cne $migration.script) -or
-                ($Candidate -and (-not $candidateScripts.ContainsKey($version) -or $scripts[$version] -cne $candidateScripts[$version]))) {
-                throw 'Migration changes require maintenance'
-            }
-        }
-    }
-    if ($ReturnHistoryHash) { return $historyHash }
-}
-
-function Get-SchemaHash {
-    $query = @"
-SET SESSION time_zone = '+00:00';
-SET NAMES utf8mb4 COLLATE utf8mb4_bin;
-SELECT kind, payload FROM (
- SELECT 'table' AS kind, HEX(JSON_ARRAY(TABLE_NAME,TABLE_TYPE,ENGINE,TABLE_COLLATION,CREATE_OPTIONS)) AS payload FROM information_schema.TABLES WHERE TABLE_SCHEMA='piku_prod'
- UNION ALL SELECT 'column', HEX(JSON_ARRAY(TABLE_NAME,ORDINAL_POSITION,COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT,EXTRA,CHARACTER_SET_NAME,COLLATION_NAME,GENERATION_EXPRESSION)) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='piku_prod'
- UNION ALL SELECT 'index', HEX(JSON_ARRAY(TABLE_NAME,INDEX_NAME,NON_UNIQUE,SEQ_IN_INDEX,COLUMN_NAME,EXPRESSION,COLLATION,SUB_PART,INDEX_TYPE,IS_VISIBLE)) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='piku_prod'
- UNION ALL SELECT 'constraint', HEX(JSON_ARRAY(TABLE_NAME,CONSTRAINT_NAME,CONSTRAINT_TYPE,ENFORCED)) FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA='piku_prod'
- UNION ALL SELECT 'key', HEX(JSON_ARRAY(TABLE_NAME,CONSTRAINT_NAME,ORDINAL_POSITION,COLUMN_NAME,POSITION_IN_UNIQUE_CONSTRAINT,REFERENCED_TABLE_SCHEMA,REFERENCED_TABLE_NAME,REFERENCED_COLUMN_NAME)) FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA='piku_prod'
- UNION ALL SELECT 'foreign', HEX(JSON_ARRAY(TABLE_NAME,CONSTRAINT_NAME,UNIQUE_CONSTRAINT_SCHEMA,UNIQUE_CONSTRAINT_NAME,MATCH_OPTION,UPDATE_RULE,DELETE_RULE)) FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA='piku_prod'
- UNION ALL SELECT 'check', HEX(JSON_ARRAY(tc.TABLE_NAME,cc.CONSTRAINT_NAME,cc.CHECK_CLAUSE)) FROM information_schema.CHECK_CONSTRAINTS cc JOIN information_schema.TABLE_CONSTRAINTS tc ON tc.CONSTRAINT_SCHEMA=cc.CONSTRAINT_SCHEMA AND tc.CONSTRAINT_NAME=cc.CONSTRAINT_NAME WHERE cc.CONSTRAINT_SCHEMA='piku_prod' AND tc.CONSTRAINT_TYPE='CHECK'
-) AS schema_rows ORDER BY kind, payload
-"@
-    $rows = Invoke-DatabaseQuery $query
-    $lines = $rows.Split([char]10)
-    if ($lines.Count -lt 2) { throw 'Schema fingerprint unavailable' }
-    foreach ($line in $lines) {
-        if ($line.Trim() -notmatch '^(table|column|index|constraint|key|foreign|check)\t[0-9A-F]+$') { throw 'Schema fingerprint unavailable' }
-    }
-    return Get-Sha256 ($rows.Trim() -replace [char]13, '')
-}
-
-function Assert-Schema {
-    param([string]$Expected)
-    if ($Expected -notmatch '^[a-f0-9]{64}$' -or (Get-SchemaHash) -cne $Expected) { throw 'Schema fingerprint changed' }
-}
-
 function Convert-BindPath {
     param([string]$Path)
     $path = $Path.Replace('\', '/').TrimEnd('/')
@@ -395,10 +271,10 @@ function Get-Hmac {
     try { return ,$hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text)) } finally { $hmac.Dispose() }
 }
 
+# 앱 계정으로 대상 DB에 접속할 수 있는지 읽기 전용 질의로 확인한다.
 function Assert-AppDatabaseRead {
     param([string]$DatabaseId)
     if ($DatabaseId -notmatch '^[a-f0-9]{64}$') { throw 'App database read failed' }
-    # MySQL 옵션은 표준 입력으로만 전달한다.
     $escape = {
         param([string]$Value)
         $Value.Replace('\', '\\').Replace('"', '\"').Replace([string][char]13, '\r').Replace([string][char]10, '\n').Replace([string][char]9, '\t')
@@ -407,11 +283,12 @@ function Assert-AppDatabaseRead {
     $password = & $escape $env:PROD_DB_PASSWORD
     $options = '[client]' + [char]10 + 'user="' + $user + '"' + [char]10 + 'password="' + $password + '"' + [char]10
     try {
-        $result = $options | & docker exec -i $DatabaseId mysql --defaults-file=/dev/stdin -h prod-db -N -B piku_prod -e 'SELECT COUNT(*) FROM flyway_schema_history' 2>$null
-        if ($LASTEXITCODE -ne 0 -or ($result -join '').Trim() -notmatch '^[0-9]+$') { throw 'App database read failed' }
+        $result = $options | & docker exec -i $DatabaseId mysql --defaults-file=/dev/stdin -h prod-db -N -B piku_prod -e 'SELECT 1' 2>$null
+        if ($LASTEXITCODE -ne 0 -or ($result -join '').Trim() -cne '1') { throw 'App database read failed' }
     } catch { throw 'App database read failed' }
 }
 
+# 앱 교체 전에 인프라와 앱 전용 인증을 확인한다.
 function Assert-AppRuntime {
     $databaseId = Assert-Infrastructure -ReturnDatabaseId
     Initialize-AppRuntime
@@ -485,15 +362,6 @@ function Assert-Infrastructure {
     if ($ReturnDatabaseId) { return $db.Id }
 }
 
-function Write-State {
-    param($State)
-    $temp = Join-Path $script:StateDirectory ([guid]::NewGuid().ToString() + '.tmp')
-    try {
-        [IO.File]::WriteAllText($temp, ($State | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
-        [IO.File]::Move($temp, (Join-Path $script:StateDirectory 'state.json'), $true)
-    } finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force } }
-}
-
 function Wait-App {
     param($Manifest, [int]$TimeoutSeconds = 360)
     $until = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
@@ -518,14 +386,14 @@ function Set-App {
 }
 
 function Get-LatestTag {
-    param([string]$Current, [string[]]$Quarantined)
+    param([string]$Current)
     $pages = (Invoke-Tool gh @('api', '--paginate', '--slurp', "repos/$script:Repository/releases?per_page=100")) | ConvertFrom-Json -AsHashtable -NoEnumerate
     $best = [version]$Current
     $tag = $null
     foreach ($page in $pages) {
         foreach ($release in $page) {
             $candidate = [string]$release.tag_name
-            if ($release.draft -or $release.prerelease -or @($release.assets | Where-Object { $_.name -ceq 'deployment.json' }).Count -ne 1 -or $candidate -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or $candidate -in $Quarantined) { continue }
+            if ($release.draft -or $release.prerelease -or -not $release.immutable -or @($release.assets | Where-Object { $_.name -ceq 'deployment.json' }).Count -ne 1 -or $candidate -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { continue }
             try { $version = [version]$candidate.Substring(1) } catch { continue }
             if ($version -gt $best) { $best = $version; $tag = $candidate }
         }
@@ -533,83 +401,29 @@ function Get-LatestTag {
     return $tag
 }
 
-
 function Get-InfraIdentity {
     $ids = foreach ($service in @('prod-db', 'redis', 'minio')) { (Get-ServiceContainer $service).Id }
     return ($ids -join ',')
 }
 
-function Assert-InfraIdentity {
-    param([string]$Expected)
-    Assert-Infrastructure
-    if ((Get-InfraIdentity) -cne $Expected) { throw 'Infrastructure containers changed' }
-}
-
-function Compare-MigrationVersion {
-    param([string]$Left, [string]$Right)
-    if ($Left -notmatch '^[0-9]+(\.[0-9]+)*$' -or $Right -notmatch '^[0-9]+(\.[0-9]+)*$') { throw 'Invalid migration sequence' }
-    $a = $Left.Split('.')
-    $b = $Right.Split('.')
-    for ($i = 0; $i -lt [Math]::Max($a.Count, $b.Count); $i++) {
-        $x = if ($i -lt $a.Count) { [Numerics.BigInteger]::Parse($a[$i]) } else { [Numerics.BigInteger]::Zero }
-        $y = if ($i -lt $b.Count) { [Numerics.BigInteger]::Parse($b[$i]) } else { [Numerics.BigInteger]::Zero }
-        $comparison = $x.CompareTo($y)
-        if ($comparison -ne 0) { return $comparison }
+# 실행된 앱이 검증한 이미지와 Compose 설정을 사용하는지 확인한다.
+function Assert-AppConfiguration {
+    param($Manifest, [string]$ExpectedHash)
+    $app = Get-ServiceContainer 'app'
+    if ($app.Config.Labels['com.docker.compose.config-hash'] -cne $ExpectedHash) { throw 'Running configuration changed' }
+    Assert-Mount $app '/app/firebase-credentials.json' 'bind' $env:FIREBASE_CREDENTIALS_PATH
+    $mount = @($app.Mounts | Where-Object { $_.Destination -ceq '/app/firebase-credentials.json' })
+    if ($mount[0].RW) { throw 'Unexpected data mount' }
+    $actual = @{}
+    foreach ($entry in $app.Config.Env) {
+        $pair = $entry.Split('=', 2)
+        if ($pair.Count -eq 2) { $actual[$pair[0]] = $pair[1] }
     }
-    return 0
-}
-
-function Test-MigrationExtension {
-    param($Previous, $Target)
-    $old = @($Previous.migrations)
-    $new = @($Target.migrations)
-    if ($old.Count -eq 0 -or $new.Count -lt $old.Count) { throw 'Invalid migration sequence' }
-    for ($i = 0; $i -lt $new.Count; $i++) {
-        Assert-MigrationScript $new[$i]
-        Assert-MigrationFingerprint $new[$i]
-        if ($i -gt 0 -and (Compare-MigrationVersion $new[$i - 1].version $new[$i].version) -ge 0) { throw 'Invalid migration sequence' }
-        if ($i -lt $old.Count -and ($old[$i].version -cne $new[$i].version -or $old[$i].checksum -ne $new[$i].checksum -or
-            ($old[$i].Contains('script') -and $old[$i].script -cne $new[$i].script) -or
-            ($old[$i].Contains('sha256') -and $old[$i].sha256 -cne $new[$i].sha256))) {
-            throw 'Invalid migration sequence'
+    foreach ($key in $script:AppKeys) {
+        if (-not $actual.ContainsKey($key) -or $actual[$key] -cne [Environment]::GetEnvironmentVariable($key, 'Process')) {
+            throw 'Running configuration changed'
         }
     }
-    return ($new.Count -gt $old.Count)
-}
-
-function Assert-MigrationRunner {
-    param($Manifest)
-    if ([version]$Manifest.minimumDeployerVersion -lt [version]'2.0.0') { throw 'Migration runner unavailable' }
-    $reference = Get-ImageReference $Manifest
-    try { $null = Invoke-Tool docker @('run', '--rm', '--pull', 'never', '--network', 'none', '--entrypoint', '/bin/sh', $reference, '-c', 'test -x /app/migrate') }
-    catch { throw 'Migration runner unavailable' }
-}
-
-function Assert-NoMigrationRunning {
-    $ids = Invoke-Tool docker @('ps', '-a', '--filter', 'name=^/pikume-prod-migrate$', '--format', '{{.ID}}')
-    if (-not [string]::IsNullOrWhiteSpace($ids)) { throw 'Migration already running' }
-}
-
-function Invoke-FlywayMigration {
-    param($Manifest)
-    Assert-NoMigrationRunning
-    if ($null -eq $script:AppRuntimeValues) { throw 'App runtime unavailable' }
-    $reference = Get-ImageReference $Manifest
-    $PSNativeCommandUseErrorActionPreference = $false
-    & docker run --rm --name pikume-prod-migrate --pull never --network pikume-prod_default `
-        -e PROD_DB_USERNAME -e PROD_DB_PASSWORD -e 'PROD_DB_URL=jdbc:mysql://prod-db:3306/piku_prod' `
-        --entrypoint /app/migrate $reference *> $null
-    return $LASTEXITCODE
-}
-
-function Start-PreviousApp {
-    param($Manifest, [string]$ContainerId, [string]$ConfigHash)
-    if ($ContainerId -notmatch '^[a-f0-9]{64}$') { throw 'Previous app container changed' }
-    $app = Get-ServiceContainer 'app' -IncludeStopped
-    $imageId = Assert-Image $Manifest
-    if ($app.Id -cne $ContainerId -or $app.Image -cne $imageId -or
-        $app.Config.Labels['com.docker.compose.config-hash'] -cne $ConfigHash -or $app.State.Running) {
-        throw 'Previous app container changed'
-    }
-    try { $null = Invoke-Tool docker @('start', $ContainerId) } catch { throw 'Previous app restart failed' }
+    if ($actual.ContainsKey('MYSQL_ROOT_PASSWORD') -or $actual.ContainsKey('MINIO_ROOT_PASSWORD')) { throw 'Running configuration changed' }
+    Assert-App $Manifest -Proxied
 }

@@ -1,10 +1,8 @@
-# 실행 JAR과 같은 이미지에 일회성 Flyway 실행기를 포함한다.
+# 실행 JAR을 운영 이미지로 패키징한다.
 FROM eclipse-temurin:17-jre-jammy
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/* && mkdir -p /app/logs
 COPY app.jar /app/app.jar
-COPY migration/ /app/migration/
-COPY --chmod=755 migrate.sh /app/migrate
 EXPOSE 8080
 ENTRYPOINT ["java", "-jar", "/app/app.jar"]

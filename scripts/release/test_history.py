@@ -15,9 +15,8 @@ INTRO = "c" * 40
 
 class HistoryTests(unittest.TestCase):
     def setUp(self):
-        self.previous = dict(schemaVersion=1, version="1.0.0", image=release.IMAGE, commit=PREVIOUS,
-                             digest="sha256:" + "d" * 64, minimumDeployerVersion="1.0.0",
-                             deploymentMode="MAINTENANCE", migrations=[{"version": "1", "checksum": 1}])
+        self.previous = dict(schemaVersion=2, version="1.0.0", image=release.IMAGE, commit=PREVIOUS,
+                             digest="sha256:" + "d" * 64)
         self.releases = [[dict(tag_name="v1.0.0", draft=False, prerelease=False, immutable=True)]]
         self.remote = COMMIT
         self.previous_tag = PREVIOUS
