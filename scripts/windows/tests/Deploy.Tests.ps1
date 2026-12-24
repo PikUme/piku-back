@@ -71,6 +71,17 @@ try {
     Assert-That ((Get-LatestTag '1.0.0') -ceq 'v1.10.0') 'Incorrect release ordering or filtering'
     Assert-That (-not (Get-LatestTag '1.10.0')) 'Same version returned'
 
+    # 상태 판정은 최상위 JSON 객체와 문자열 UP만 허용한다.
+    Assert-AppHealthResponse '{"status":"UP"}'
+    foreach ($body in @(
+        '{"status":[]}',
+        '{"status":["UP"]}',
+        '[{"status":"UP"}]',
+        '[]'
+    )) {
+        Assert-Throws { Assert-AppHealthResponse $body }
+    }
+
     # 릴리스 파일과 이미지 참조는 임시 응답으로 검증한다.
     $script:fixtureCommit = 'a' * 40
     $script:fixtureManifest = @{ schemaVersion = 2; version = '1.0.0'; image = $script:ImageName
@@ -98,6 +109,11 @@ try {
     $script:manifestJson = $script:fixtureManifest | ConvertTo-Json -Compress
     $manifest = Get-ReleaseManifest 'v1.0.0'
     Assert-That ($manifest.commit -ceq $script:fixtureCommit -and $manifest.digest -ceq $script:fixtureManifest.digest) 'Release binding failed'
+    $validManifestJson = $script:manifestJson
+    $script:manifestJson = '[' + $validManifestJson + ']'
+    Assert-Throws { Get-ReleaseManifest 'v1.0.0' }
+    $script:manifestJson = $validManifestJson
+    Assert-Throws { Get-ReleaseManifest 'v2147483648.0.0' }
     $script:fixtureManifest.commit = 'c' * 40
     $script:manifestJson = $script:fixtureManifest | ConvertTo-Json -Compress
     Assert-Throws { Get-ReleaseManifest 'v1.0.0' }
@@ -159,6 +175,8 @@ try {
     function Assert-Infrastructure { Record-Step 'infrastructure' }
 
     Assert-That ((Invoke-Deployment) -eq 1) 'Initial tag must be explicit'
+    Assert-That ((Invoke-Deployment -Tag 'v2147483648.0.0') -eq 1) 'Oversized initial tag must fail'
+    Assert-That (-not (Test-Path (Join-Path $directory 'attempt.json'))) 'Invalid initial tag was recorded'
     Assert-That ((Invoke-Deployment -Tag 'v1.0.0') -eq 0) 'Initial deployment failed'
     Assert-That (($script:steps -join ',') -ceq 'runtime,preflight,pull,image,replace,verify,configuration,infrastructure') 'Unexpected first deployment order'
 

@@ -64,8 +64,9 @@ function Invoke-Deployment {
             if (-not $Tag) { return 0 }
         } elseif (-not $Tag) { throw 'Initial release tag required' }
         if ($Tag -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'Invalid release tag' }
-        if ($record -and [version]$Tag.Substring(1) -le $current) {
-            if ([version]$Tag.Substring(1) -eq $current) { return 0 }
+        try { $tagVersion = [version]$Tag.Substring(1) } catch { throw 'Invalid release tag' }
+        if ($record -and $tagVersion -le $current) {
+            if ($tagVersion -eq $current) { return 0 }
             throw 'Release is not newer'
         }
         $target = Get-ReleaseManifest $Tag

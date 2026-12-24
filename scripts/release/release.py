@@ -27,7 +27,10 @@ def require(condition, message):
 def version(tag):
     match = TAG.fullmatch(tag)
     require(match is not None, "Expected a stable vX.Y.Z tag")
-    return tuple(map(int, match.groups()))
+    components = tuple(map(int, match.groups()))
+    require(all(component <= 2_147_483_647 for component in components),
+            "Version component exceeds the supported range")
+    return components
 
 
 def ancestor(older, newer):

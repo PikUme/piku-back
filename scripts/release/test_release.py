@@ -12,7 +12,9 @@ import release
 class ReleaseTests(unittest.TestCase):
     def test_stable_versions_are_numeric(self):
         self.assertGreater(release.version("v1.10.0"), release.version("v1.9.99"))
-        for tag in ("v01.2.3", "v1.2.3-rc.1", "backend-20260101-abcd", "v1.2", "v1.2.3\n"):
+        self.assertEqual(release.version("v2147483647.0.2147483647"), (2147483647, 0, 2147483647))
+        for tag in ("v01.2.3", "v1.2.3-rc.1", "backend-20260101-abcd", "v1.2",
+                    "v1.2.3\n", "v2147483648.0.0", "v1.0.2147483648"):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 release.version(tag)
 

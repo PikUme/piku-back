@@ -138,6 +138,7 @@ function Invoke-Compose {
 function Get-ReleaseManifest {
     param([string]$Tag)
     if ($Tag -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'Invalid release tag' }
+    try { $null = [version]$Tag.Substring(1) } catch { throw 'Invalid release tag' }
     $release = (Invoke-Tool gh @('api', "repos/$script:Repository/releases/tags/$Tag")) | ConvertFrom-Json -AsHashtable
     if ($release.draft -or $release.prerelease -or -not $release.immutable -or $release.tag_name -cne $Tag -or -not $release.published_at) {
         throw 'Release is not published and immutable'
@@ -158,7 +159,7 @@ function Get-ReleaseManifest {
         $file = Join-Path $dir 'deployment.json'
         $hash = 'sha256:' + (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($hash -cne $assets[0].digest) { throw 'Release asset digest mismatch' }
-        $manifest = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
+        $manifest = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable -NoEnumerate
     } finally { Remove-Item -LiteralPath $dir -Recurse -Force }
     $keys = @('schemaVersion', 'version', 'image', 'commit', 'digest')
     if ($manifest -isnot [Collections.IDictionary] -or $manifest.Count -ne $keys.Count -or
@@ -209,6 +210,15 @@ function Get-AppConfigHash {
     return $Matches[1]
 }
 
+# 상태 응답은 객체의 문자열 status가 UP일 때만 정상으로 판정한다.
+function Assert-AppHealthResponse {
+    param([string]$Body)
+    try { $health = ConvertFrom-Json -InputObject $Body -AsHashtable -NoEnumerate }
+    catch { throw 'App health unavailable' }
+    if ($health -isnot [Collections.IDictionary]) { throw 'App health unavailable' }
+    if ($health.status -isnot [string] -or $health.status -cne 'UP') { throw 'App health status is not UP' }
+}
+
 function Assert-App {
     param($Manifest, [switch]$Proxied)
     $imageId = Assert-Image $Manifest
@@ -224,8 +234,7 @@ function Assert-App {
     foreach ($path in @('/actuator/health', '/actuator/health/readiness')) {
         $body = Invoke-Compose @('exec', '-T', 'app', 'sh', '-c', $probe, 'sh', $path)
         if ($body -ceq 'PROBE_FAILED') { throw 'App health unavailable' }
-        try { $health = $body | ConvertFrom-Json -AsHashtable } catch { throw 'App health unavailable' }
-        if (-not $health -or $health.status -cne 'UP') { throw 'App health status is not UP' }
+        Assert-AppHealthResponse $body
     }
     if ($Proxied) {
         $uri = 'https://api.pikume.com/api/characters/fixed?deploymentProbe=' + [guid]::NewGuid().ToString('N')
