@@ -222,10 +222,16 @@ foreach ($versions in @(
 $script:old = @{ version = '1.0.0'; digest = 'sha256:old'; commit = 'old'; deploymentMode = 'MAINTENANCE'; minimumDeployerVersion = '1.0.0'; migrations = $previous.migrations }
 $script:new = @{ version = '2.1.0'; digest = 'sha256:new'; commit = 'new'; deploymentMode = 'AUTO'; minimumDeployerVersion = '2.0.0'; migrations = $extended.migrations }
 function Get-ReleaseManifest { param($Tag) if ($Tag -eq 'v1.0.0') { return $script:old }; if ($Tag -eq 'v2.1.0') { return $script:new }; throw 'Unknown tag' }
-function Get-AppConfigHash { param($Reference) if ($Reference -like '*old') { return 'old-hash' }; return 'new-hash' }
+function Get-AppConfigHash {
+    param($Reference)
+    if ($Reference -like '*old') { return 'old-hash' }
+    if ($script:sim.configChangedBeforeStart -and -not $script:sim.running) { return 'changed-hash' }
+    return 'new-hash'
+}
 function Get-ServiceContainer {
     param($Service, [switch]$IncludeStopped)
     $hash = $script:sim.live + '-hash'
+    if ($script:sim.live -eq 'new' -and $script:sim.runningLabelChanged) { $hash = 'changed-hash' }
     $id = 'a' * 64
     return @{ Id = $id; Image = $script:sim.live; Config = @{ Labels = @{ 'com.docker.compose.config-hash' = $hash } }; State = @{ Running = $script:sim.running } }
 }
@@ -280,9 +286,9 @@ function Invoke-Tool {
 $temp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 [void][IO.Directory]::CreateDirectory($temp)
 try {
-    foreach ($scenario in @('success', 'no-sql', 'flyway-failure', 'partial', 'history-drift', 'restore-failure', 'unknown', 'app-failure', 'old-runner', 'interrupted', 'active', 'edited', 'inserted', 'renamed', 'renamed-with-new', 'starting-reconcile', 'starting-hash', 'resume')) {
+    foreach ($scenario in @('success', 'no-sql', 'flyway-failure', 'partial', 'history-drift', 'restore-failure', 'unknown', 'app-failure', 'config-before-start', 'running-label', 'old-runner', 'interrupted', 'active', 'edited', 'inserted', 'renamed', 'renamed-with-new', 'starting-reconcile', 'starting-hash', 'resume')) {
         $script:StateDirectory = Join-Path $temp $scenario
-        $script:sim = @{ live = 'old'; running = $true; database = '1.0.0'; drift = $false; dbMismatch = $false; driftOnFailure = $false; historyChanged = $false; historyOnFailure = $false; exitCode = 0; starts = 0; restores = 0; migrations = 0; appFailure = $false; restoreFailure = $false; startFailure = $false; oldRunner = $false; activeMigration = $false }
+        $script:sim = @{ live = 'old'; running = $true; database = '1.0.0'; drift = $false; dbMismatch = $false; driftOnFailure = $false; historyChanged = $false; historyOnFailure = $false; exitCode = 0; starts = 0; restores = 0; migrations = 0; appFailure = $false; configChangedBeforeStart = $false; runningLabelChanged = $false; restoreFailure = $false; startFailure = $false; oldRunner = $false; activeMigration = $false }
         $script:new.migrations = $extended.migrations
         if ($scenario -eq 'no-sql') { $script:new.migrations = $previous.migrations }
         if ($scenario -in @('renamed', 'renamed-with-new')) {
@@ -298,6 +304,8 @@ try {
         if ($scenario -eq 'restore-failure') { $script:sim.startFailure = $true }
         if ($scenario -eq 'unknown') { $script:sim.exitCode = 125 }
         if ($scenario -eq 'app-failure') { $script:sim.appFailure = $true }
+        if ($scenario -eq 'config-before-start') { $script:sim.configChangedBeforeStart = $true }
+        if ($scenario -eq 'running-label') { $script:sim.runningLabelChanged = $true }
         if ($scenario -eq 'old-runner') { $script:sim.oldRunner = $true }
         Assert-That ((Invoke-Deployment 'Initialize' 'v1.0.0' ('a' * 64)) -eq 0) 'Initialization failed'
         if ($scenario -eq 'active') { $script:sim.activeMigration = $true }
@@ -323,6 +331,11 @@ try {
             { $_ -in @('success', 'no-sql') } {
                 Assert-That ($result -eq 0 -and $state.current.version -eq '2.1.0' -and -not $state.pending -and $script:sim.restores -eq 0) 'Deployment failed'
                 Assert-That ($script:sim.migrations -eq $(if ($scenario -eq 'success') { 1 } else { 0 })) 'Unexpected migration count'
+            }
+            { $_ -in @('config-before-start', 'running-label') } {
+                $expectedStarts = if ($scenario -eq 'running-label') { 1 } else { 0 }
+                Assert-That ($result -eq 1 -and $state.hold -and $state.current.version -eq '1.0.0' -and
+                    $script:sim.starts -eq $expectedStarts -and $script:sim.restores -eq 0) 'Changed app configuration was promoted or rolled back'
             }
             'starting-reconcile' { Assert-That ($result -eq 0 -and $state.current.version -eq '2.1.0' -and $script:sim.migrations -eq 0) 'Completed deployment was not reconciled' }
             'starting-hash' { Assert-That ($result -eq 1 -and $state.hold -and $script:sim.restores -eq 0 -and $script:sim.migrations -eq 0) 'Changed configuration was promoted' }

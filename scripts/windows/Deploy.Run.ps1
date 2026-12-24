@@ -261,12 +261,12 @@ function Invoke-Deployment {
         $state['targetSchemaHash'] = $targetSchemaHash
         $state['targetHistoryHash'] = $targetHistoryHash
         Write-State $state
+        if ((Get-AppConfigHash (Get-ImageReference $target)) -cne $targetHash) { throw 'Recorded configuration changed' }
         Set-App $target
         $stage = 'verify'
         Wait-App $target
         Assert-InfraIdentity $state.pendingInfra
-        Assert-Migrations $target -VerifiedBaseline -ExpectedHistoryHash $targetHistoryHash
-        Assert-Schema $targetSchemaHash
+        Assert-Recorded $target $targetHash $targetSchemaHash -RunningOnly -HistoryHash $targetHistoryHash
         Complete-Deployment $state $target $targetHash $targetSchemaHash $targetHistoryHash
         Write-Event 'deployed' $stage $target
     } catch {
