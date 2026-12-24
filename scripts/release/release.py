@@ -38,7 +38,8 @@ def ancestor(older, newer):
 
 def check_manifest(data, tag):
     # 기존 발행 형식도 식별 정보로 이력을 연결한다.
-    require(data.get("schemaVersion") in (1, 2) and data.get("version") == tag[1:]
+    require(type(data.get("schemaVersion")) is int and data["schemaVersion"] in (1, 2)
+            and data.get("version") == tag[1:]
             and data.get("image") == IMAGE, "Previous release manifest identity mismatch")
     require(isinstance(data.get("commit"), str) and SHA.fullmatch(data["commit"])
             and isinstance(data.get("digest"), str) and DIGEST.fullmatch(data["digest"]),

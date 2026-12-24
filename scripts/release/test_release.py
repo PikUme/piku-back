@@ -36,7 +36,9 @@ class ReleaseTests(unittest.TestCase):
         manifest = dict(schemaVersion=1, version="1.2.3", image=release.IMAGE, commit="a" * 40,
                         digest="sha256:" + "b" * 64, deploymentMode="AUTO", migrations=[])
         release.check_manifest(manifest, "v1.2.3")
-        for field, value in (("commit", "bad"), ("digest", "bad"), ("image", "other"), ("schemaVersion", 3)):
+        for field, value in (("commit", "bad"), ("digest", "bad"), ("image", "other"),
+                             ("schemaVersion", 3), ("schemaVersion", True),
+                             ("schemaVersion", 2.0), ("schemaVersion", "2")):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 release.check_manifest(dict(manifest, **{field: value}), "v1.2.3")
 

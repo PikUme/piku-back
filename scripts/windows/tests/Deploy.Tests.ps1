@@ -102,6 +102,27 @@ try {
     $script:manifestJson = $script:fixtureManifest | ConvertTo-Json -Compress
     Assert-Throws { Get-ReleaseManifest 'v1.0.0' }
     $script:fixtureManifest.commit = $script:fixtureCommit
+    foreach ($case in @(
+        @{ key = 'schemaVersion'; value = $true },
+        @{ key = 'schemaVersion'; value = '2' },
+        @{ key = 'schemaVersion'; value = 2.5 },
+        @{ key = 'version'; value = $true },
+        @{ key = 'image'; value = $true },
+        @{ key = 'commit'; value = $true },
+        @{ key = 'digest'; value = $true }
+    )) {
+        $original = $script:fixtureManifest[$case.key]
+        $script:fixtureManifest[$case.key] = $case.value
+        $script:manifestJson = $script:fixtureManifest | ConvertTo-Json -Compress
+        Assert-Throws { Get-ReleaseManifest 'v1.0.0' }
+        $script:fixtureManifest[$case.key] = $original
+    }
+    $script:fixtureManifest.Remove('image')
+    $script:fixtureManifest['Image'] = $script:ImageName
+    $script:manifestJson = $script:fixtureManifest | ConvertTo-Json -Compress
+    Assert-Throws { Get-ReleaseManifest 'v1.0.0' }
+    $script:fixtureManifest.Remove('Image')
+    $script:fixtureManifest['image'] = $script:ImageName
     $script:fixtureManifest.extra = 'unsupported'
     $script:manifestJson = $script:fixtureManifest | ConvertTo-Json -Compress
     Assert-Throws { Get-ReleaseManifest 'v1.0.0' }

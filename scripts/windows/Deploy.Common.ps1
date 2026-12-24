@@ -160,9 +160,14 @@ function Get-ReleaseManifest {
         if ($hash -cne $assets[0].digest) { throw 'Release asset digest mismatch' }
         $manifest = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
     } finally { Remove-Item -LiteralPath $dir -Recurse -Force }
-    if ($manifest -isnot [Collections.IDictionary] -or $manifest.Count -ne 5 -or
-        $manifest.schemaVersion -ne 2 -or $manifest.version -cne $Tag.Substring(1) -or
-        $manifest.image -cne $script:ImageName -or $manifest.digest -cnotmatch '^sha256:[a-f0-9]{64}$' -or
+    $keys = @('schemaVersion', 'version', 'image', 'commit', 'digest')
+    if ($manifest -isnot [Collections.IDictionary] -or $manifest.Count -ne $keys.Count -or
+        @($manifest.Keys | Where-Object { $_ -cnotin $keys }).Count -ne 0 -or
+        ($manifest.schemaVersion -isnot [int] -and $manifest.schemaVersion -isnot [long]) -or
+        $manifest.schemaVersion -ne 2 -or $manifest.version -isnot [string] -or
+        $manifest.image -isnot [string] -or $manifest.commit -isnot [string] -or $manifest.digest -isnot [string] -or
+        $manifest.version -cne $Tag.Substring(1) -or $manifest.image -cne $script:ImageName -or
+        $manifest.digest -cnotmatch '^sha256:[a-f0-9]{64}$' -or
         $manifest.commit -cne $object.sha) { throw 'Invalid or unsupported deployment manifest' }
     return $manifest
 }
