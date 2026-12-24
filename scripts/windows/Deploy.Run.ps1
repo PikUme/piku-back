@@ -59,21 +59,24 @@ function Restore-AfterFlywayFailure {
     $State.quarantined = @(@($State.quarantined) + @('v' + $Target.version) | Select-Object -Unique)
     Write-State $State
     $appRestored = $false
-    $databaseMatches = $false
     $appReason = ''
-    $databaseReason = ''
+    $history = 'unavailable'
+    $schema = 'unavailable'
+    $infra = 'unavailable'
     try {
         Start-PreviousApp $State.current $State.previousContainerId $State.configHash
         Wait-App $State.current
         $appRestored = $true
     } catch { $appReason = Get-FailureReason $_ }
-    try {
-        Assert-InfraIdentity $State.pendingInfra
-        Assert-Migrations $State.current -VerifiedBaseline
-        Assert-Schema $State.schemaHash
-        $databaseMatches = $true
-    } catch { $databaseReason = Get-FailureReason $_ }
-    if ($appRestored -and $databaseMatches) {
+    try { Assert-InfraIdentity $State.pendingInfra; $infra = 'matched' }
+    catch { $infra = Get-FailureReason $_ }
+    if ($infra -eq 'matched') {
+        try { Assert-Migrations $State.current -VerifiedBaseline; $history = 'matched' }
+        catch { $history = Get-FailureReason $_ }
+        try { Assert-Schema $State.schemaHash; $schema = 'matched' }
+        catch { $schema = Get-FailureReason $_ }
+    }
+    if ($appRestored -and $history -eq 'matched' -and $schema -eq 'matched') {
         $State.hold = $false
         $State.pending = $null
         $State.pendingInfra = $null
@@ -86,7 +89,7 @@ function Restore-AfterFlywayFailure {
         Write-Event 'rolled-back' 'flyway' $Target 'Flyway failed; previous app restored; database checks matched'
     } else {
         Write-State $State
-        $reason = "Flyway failed; app restored: $appRestored; database matched: $databaseMatches; app: $appReason; database: $databaseReason"
+        $reason = "Flyway failed; app restored: $appRestored; app: $appReason; infrastructure: $infra; history: $history; schema: $schema"
         Write-Event 'held' 'flyway' $Target $reason
     }
     return 1
@@ -209,7 +212,7 @@ function Invoke-Deployment {
         $stage = 'preflight-target'
         Assert-Infrastructure
         Assert-Schema $state.schemaHash
-        Assert-Migrations $state.current -VerifiedBaseline
+        Assert-Migrations $state.current -VerifiedBaseline -Candidate $target
         $targetHash = Get-AppConfigHash (Get-ImageReference $target)
         Assert-Recorded $state.current $state.configHash $state.schemaHash
         $stage = 'replace'

@@ -3,6 +3,7 @@
 검증한 커밋과 이미지 정보를 deployment.json으로 기록한다."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -46,9 +47,13 @@ def migrations(directory):
         match = re.fullmatch(r"V([0-9]+)__.+\.sql", path.name)
         require(match is not None, f"Unsupported migration filename: {path.name}")
         # Flyway calculates CRC32 over UTF-8 lines without line terminators.
-        content = path.read_bytes().decode("utf-8-sig")
-        checksum = zlib.crc32("".join(re.split(r"\r\n|\r|\n", content)).encode("utf-8"))
-        result.append({"version": match.group(1), "checksum": checksum if checksum < 2**31 else checksum - 2**32})
+        content = path.read_bytes().decode("utf-8")
+        flyway_content = content[1:] if content.startswith("\ufeff") else content
+        checksum = zlib.crc32("".join(re.split(r"\r\n|\r|\n", flyway_content)).encode("utf-8"))
+        normalized = content.replace("\r\n", "\n").replace("\r", "\n")
+        result.append({"version": match.group(1), "checksum": checksum if checksum < 2**31 else checksum - 2**32,
+                       "script": path.relative_to(directory).as_posix(),
+                       "sha256": hashlib.sha256(normalized.encode("utf-8")).hexdigest()})
     result.sort(key=lambda item: int(item["version"]))
     require(result and len({int(item["version"]) for item in result}) == len(result), "Missing or duplicate migrations")
     return result
@@ -94,12 +99,6 @@ def history(tag, commit):
     return data
 
 
-def deployment_mode(previous, current):
-    if previous and previous["migrations"] == current[:len(previous["migrations"])]:
-        return "AUTO"
-    return "MAINTENANCE"
-
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["check", "manifest"])
@@ -109,12 +108,12 @@ def main():
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     previous = history(args.tag, args.commit)
+    current = migrations(Path("src/main/resources/db/migration"))
     if args.command == "check":
         return
     require(args.digest and re.fullmatch(r"sha256:[0-9a-f]{64}", args.digest), "Invalid image digest")
     require(args.output is not None, "Output required")
-    current = migrations(Path("src/main/resources/db/migration"))
-    mode = deployment_mode(previous, current)
+    mode = "AUTO" if previous else "MAINTENANCE"
     data = dict(schemaVersion=1, version=args.tag[1:], image=IMAGE, digest=args.digest,
                 commit=args.commit, minimumDeployerVersion="2.0.0", deploymentMode=mode, migrations=current)
     args.output.write_text(json.dumps(data, indent=2) + "\n")

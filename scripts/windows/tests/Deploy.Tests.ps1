@@ -76,19 +76,27 @@ function Invoke-Compose {
     param([string[]]$Arguments)
     return $script:rows
 }
-$manifest = @{ migrations = @(@{ version = '1'; checksum = -123 }, @{ version = '2'; checksum = 456 }) }
-$script:rows = "1$([char]9)SQL$([char]9)-123$([char]9)1$([char]10)2$([char]9)SQL$([char]9)456$([char]9)1"
+$manifest = @{ migrations = @(@{ version = '1'; checksum = -123; script = 'V1__baseline.sql'; sha256 = ('a' * 64) }, @{ version = '2'; checksum = 456; script = 'nested/V2__change.sql'; sha256 = ('a' * 64) }) }
+$legacyManifest = @{ migrations = @(@{ version = '1'; checksum = -123 }, @{ version = '2'; checksum = 456 }) }
+function Set-HistoryRows {
+    param([string[]]$First, [string[]]$Second)
+    $script:rows = @(($First -join [char]9), ($Second -join [char]9)) -join [char]10
+}
+Set-HistoryRows @('1', 'SQL', '-123', '1', 'V1__baseline.sql') @('2', 'SQL', '456', '1', 'nested/V2__change.sql')
 Assert-Migrations $manifest
-$script:rows = "1$([char]9)SQL$([char]9)-123$([char]9)1"
+Assert-Migrations $legacyManifest -Candidate $manifest
+$renamed = @{ migrations = @(@{ version = '1'; checksum = -123; script = 'V1__renamed.sql'; sha256 = ('a' * 64) }, @{ version = '2'; checksum = 456; script = 'nested/V2__change.sql'; sha256 = ('a' * 64) }) }
+Assert-Throws { Assert-Migrations $legacyManifest -Candidate $renamed }
+Assert-Throws { Assert-Migrations $manifest -Candidate $renamed }
+$script:rows = (@('1', 'SQL', '-123', '1', 'V1__baseline.sql') -join [char]9)
 Assert-Throws { Assert-Migrations $manifest }
-$script:rows = "1$([char]9)SQL$([char]9)-123$([char]9)0"
-Assert-Throws { Assert-Migrations $manifest }
-$script:rows = "1$([char]9)BASELINE$([char]9)NULL$([char]9)1$([char]10)2$([char]9)SQL$([char]9)456$([char]9)1"
+Set-HistoryRows @('1', 'BASELINE', 'NULL', '1', '<< Flyway Baseline >>') @('2', 'SQL', '456', '1', 'nested/V2__change.sql')
 Assert-Throws { Assert-Migrations $manifest }
 Assert-Migrations $manifest -VerifiedBaseline
-$script:rows = "1$([char]9)SQL$([char]9)NULL$([char]9)1"
+Assert-Migrations $legacyManifest -VerifiedBaseline -Candidate $renamed
+$script:rows = (@('1', 'SQL', 'NULL', '1', 'V1__baseline.sql') -join [char]9)
 Assert-Throws { Assert-Migrations $manifest -VerifiedBaseline }
-$script:rows = "1$([char]9)BASELINE$([char]9)NULL$([char]9)0"
+$script:rows = (@('1', 'BASELINE', 'NULL', '0', '<< Flyway Baseline >>') -join [char]9)
 Assert-Throws { Assert-Migrations $manifest -VerifiedBaseline }
 
 Assert-That ((Convert-BindPath 'C:\Fixture\minio-data') -ceq (Convert-BindPath '/run/desktop/mnt/host/c/Fixture/minio-data')) 'Windows bind normalization failed'
@@ -177,16 +185,29 @@ try {
     Remove-Item Function:docker
 }
 
-$previous = @{ migrations = @(@{ version = '1'; checksum = 123 }, @{ version = '2'; checksum = -45 }) }
-$extended = @{ migrations = @(@{ version = '1'; checksum = 123 }, @{ version = '2'; checksum = -45 }, @{ version = '10'; checksum = 789 }) }
+$deployedV1 = @{ migrations = @(@{ version = '1'; checksum = 123 }) }
+$skippedRelease = @{ migrations = @(@{ version = '1'; checksum = 123; script = 'V1__baseline.sql'; sha256 = ('a' * 64) }, @{ version = '2'; checksum = 200; script = 'V2__change.sql'; sha256 = ('a' * 64) }) }
+$candidate = @{ migrations = @(@{ version = '1'; checksum = 123; script = 'V1__baseline.sql'; sha256 = ('a' * 64) }, @{ version = '2'; checksum = 201; script = 'V2__change.sql'; sha256 = ('a' * 64) }) }
+Assert-That (Test-MigrationExtension $deployedV1 $candidate) 'Unapplied SQL from a skipped release blocked deployment'
+Assert-Throws { Test-MigrationExtension $skippedRelease $candidate }
+
+$previous = @{ migrations = @(@{ version = '1'; checksum = 123; script = 'V1__baseline.sql'; sha256 = ('a' * 64) }, @{ version = '2'; checksum = -45; script = 'V2__change.sql'; sha256 = ('a' * 64) }) }
+$extended = @{ migrations = @(@{ version = '1'; checksum = 123; script = 'V1__baseline.sql'; sha256 = ('a' * 64) }, @{ version = '2'; checksum = -45; script = 'V2__change.sql'; sha256 = ('a' * 64) }, @{ version = '10'; checksum = 789; script = 'V10__next.sql'; sha256 = ('a' * 64) }) }
+$changedBytes = @{ migrations = @(@{ version = '1'; checksum = 123; script = 'V1__baseline.sql'; sha256 = ('b' * 64) }, @{ version = '2'; checksum = -45; script = 'V2__change.sql'; sha256 = ('a' * 64) }) }
+Assert-Throws { Test-MigrationExtension $previous $changedBytes }
+$missingFingerprint = @{ migrations = @(@{ version = '1'; checksum = 123; script = 'V1__baseline.sql' }, @{ version = '2'; checksum = -45; script = 'V2__change.sql'; sha256 = ('a' * 64) }) }
+Assert-Throws { Test-MigrationExtension $previous $missingFingerprint }
 Assert-That (Test-MigrationExtension $previous $extended) 'New SQL was not detected'
 Assert-That (-not (Test-MigrationExtension $previous $previous)) 'Unchanged SQL was detected'
 Assert-That ((Compare-MigrationVersion '10' '2') -gt 0 -and (Compare-MigrationVersion '2.0' '2') -eq 0) 'Version ordering failed'
 foreach ($versions in @(
-    @{ migrations = @(@{ version = '1'; checksum = 123 }) },
-    @{ migrations = @(@{ version = '1'; checksum = 999 }, @{ version = '2'; checksum = -45 }) },
-    @{ migrations = @(@{ version = '1'; checksum = 123 }, @{ version = '1.5'; checksum = 12 }, @{ version = '2'; checksum = -45 }) },
-    @{ migrations = @(@{ version = '1'; checksum = 123 }, @{ version = '2'; checksum = -45 }, @{ version = '2.0'; checksum = 12 }) }
+    @{ migrations = @(@{ version = '1'; checksum = 123; script = 'V1__baseline.sql'; sha256 = ('a' * 64) }) },
+    @{ migrations = @(@{ version = '1'; checksum = 999; script = 'V1__baseline.sql'; sha256 = ('a' * 64) }, @{ version = '2'; checksum = -45; script = 'V2__change.sql'; sha256 = ('a' * 64) }) },
+    @{ migrations = @(@{ version = '1'; checksum = 123; script = 'V1__baseline.sql'; sha256 = ('a' * 64) }, @{ version = '1.5'; checksum = 12; script = 'V1.5__insert.sql'; sha256 = ('a' * 64) }, @{ version = '2'; checksum = -45; script = 'V2__change.sql'; sha256 = ('a' * 64) }) },
+    @{ migrations = @(@{ version = '1'; checksum = 123; script = 'V1__baseline.sql'; sha256 = ('a' * 64) }, @{ version = '2'; checksum = -45; script = 'V2__change.sql'; sha256 = ('a' * 64) }, @{ version = '2.0'; checksum = 12; script = 'V2.0__duplicate.sql'; sha256 = ('a' * 64) }) },
+    @{ migrations = @(@{ version = '1'; checksum = 123; script = 'V1__renamed.sql'; sha256 = ('a' * 64) }, @{ version = '2'; checksum = -45; script = 'V2__change.sql'; sha256 = ('a' * 64) }) },
+    @{ migrations = @(@{ version = '1'; checksum = 123; script = 'V1__renamed.sql'; sha256 = ('a' * 64) }, @{ version = '2'; checksum = -45; script = 'V2__change.sql'; sha256 = ('a' * 64) }, @{ version = '10'; checksum = 789; script = 'V10__next.sql'; sha256 = ('a' * 64) }) },
+    @{ migrations = @(@{ version = '1'; checksum = 123 }, @{ version = '2'; checksum = -45; script = 'V2__change.sql'; sha256 = ('a' * 64) }) }
 )) { Assert-Throws { Test-MigrationExtension $previous $versions } }
 
 $script:old = @{ version = '1.0.0'; digest = 'sha256:old'; commit = 'old'; deploymentMode = 'MAINTENANCE'; minimumDeployerVersion = '1.0.0'; migrations = $previous.migrations }
@@ -209,7 +230,7 @@ function Assert-Infrastructure { }
 function Get-InfraIdentity { return 'db,redis,minio' }
 function Get-SchemaHash { if ($script:sim.drift) { return 'b' * 64 }; return 'a' * 64 }
 function Assert-Migrations {
-    param($Manifest, [switch]$VerifiedBaseline)
+    param($Manifest, [switch]$VerifiedBaseline, $Candidate)
     $expected = if ($script:sim.database -eq '1.0.0') { $script:old } else { $script:new }
     if ($script:sim.dbMismatch -or $Manifest.migrations.Count -ne $expected.migrations.Count) { throw 'Unexpected Flyway history' }
     for ($i = 0; $i -lt $expected.migrations.Count; $i++) {
@@ -244,13 +265,18 @@ function Invoke-Tool {
 $temp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 [void][IO.Directory]::CreateDirectory($temp)
 try {
-    foreach ($scenario in @('success', 'no-sql', 'flyway-failure', 'partial', 'restore-failure', 'unknown', 'app-failure', 'old-runner', 'interrupted', 'active', 'edited', 'inserted', 'starting-reconcile', 'starting-hash', 'resume')) {
+    foreach ($scenario in @('success', 'no-sql', 'flyway-failure', 'partial', 'restore-failure', 'unknown', 'app-failure', 'old-runner', 'interrupted', 'active', 'edited', 'inserted', 'renamed', 'renamed-with-new', 'starting-reconcile', 'starting-hash', 'resume')) {
         $script:StateDirectory = Join-Path $temp $scenario
         $script:sim = @{ live = 'old'; running = $true; database = '1.0.0'; drift = $false; dbMismatch = $false; driftOnFailure = $false; exitCode = 0; starts = 0; restores = 0; migrations = 0; appFailure = $false; restoreFailure = $false; startFailure = $false; oldRunner = $false; activeMigration = $false }
         $script:new.migrations = $extended.migrations
         if ($scenario -eq 'no-sql') { $script:new.migrations = $previous.migrations }
-        if ($scenario -eq 'edited') { $script:new.migrations = @(@{ version = '1'; checksum = 999 }, @{ version = '2'; checksum = -45 }) }
-        if ($scenario -eq 'inserted') { $script:new.migrations = @(@{ version = '1'; checksum = 123 }, @{ version = '1.5'; checksum = 9 }, @{ version = '2'; checksum = -45 }) }
+        if ($scenario -in @('renamed', 'renamed-with-new')) {
+            $script:new.migrations = @(@{ version = '1'; checksum = 123; script = 'V1__renamed.sql'; sha256 = ('a' * 64) },
+                @{ version = '2'; checksum = -45; script = 'V2__change.sql'; sha256 = ('a' * 64) })
+            if ($scenario -eq 'renamed-with-new') { $script:new.migrations += $extended.migrations[2] }
+        }
+        if ($scenario -eq 'edited') { $script:new.migrations = @(@{ version = '1'; checksum = 999; script = 'V1__baseline.sql'; sha256 = ('a' * 64) }, @{ version = '2'; checksum = -45; script = 'V2__change.sql'; sha256 = ('a' * 64) }) }
+        if ($scenario -eq 'inserted') { $script:new.migrations = @(@{ version = '1'; checksum = 123; script = 'V1__baseline.sql'; sha256 = ('a' * 64) }, @{ version = '1.5'; checksum = 9; script = 'V1.5__insert.sql'; sha256 = ('a' * 64) }, @{ version = '2'; checksum = -45; script = 'V2__change.sql'; sha256 = ('a' * 64) }) }
         if ($scenario -in @('flyway-failure', 'partial', 'restore-failure')) { $script:sim.exitCode = 42 }
         if ($scenario -eq 'partial') { $script:sim.driftOnFailure = $true }
         if ($scenario -eq 'restore-failure') { $script:sim.startFailure = $true }
@@ -287,6 +313,10 @@ try {
             'resume' { Assert-That ($result -eq 0 -and -not $state.hold -and $script:sim.restores -eq 0) 'Resume did not restore normal operation' }
             'flyway-failure' { Assert-That ($result -eq 1 -and $script:sim.restores -eq 1 -and $script:sim.live -eq 'old' -and -not $state.hold -and 'v2.1.0' -in $state.quarantined) 'Flyway failure did not restore previous app' }
             { $_ -in @('partial', 'restore-failure') } {
+                if ($scenario -eq 'partial') {
+                    $events = Get-Content (Join-Path $script:StateDirectory 'events.jsonl') | ForEach-Object { $_ | ConvertFrom-Json -AsHashtable }
+                    Assert-That ($events[-1].reason -match 'history: Unexpected Flyway history' -and $events[-1].reason -match 'schema: Schema fingerprint changed') 'History and schema differences were not both recorded'
+                }
                 Assert-That ($result -eq 1 -and $script:sim.restores -eq 1 -and $state.hold -and 'v2.1.0' -in $state.quarantined) 'Failed recovery did not hold'
             }
             { $_ -in @('unknown', 'app-failure', 'interrupted') } {
@@ -295,7 +325,7 @@ try {
                 $null = Invoke-Deployment 'Run' ''
                 Assert-That ($script:sim.migrations -eq $count -and $script:sim.restores -eq 0) 'Interrupted migration was retried'
             }
-            { $_ -in @('old-runner', 'edited', 'inserted') } { Assert-That ($result -eq 1 -and $script:sim.running -and $script:sim.live -eq 'old' -and $script:sim.migrations -eq 0) 'Unsafe candidate stopped current app' }
+            { $_ -in @('old-runner', 'edited', 'inserted', 'renamed', 'renamed-with-new') } { Assert-That ($result -eq 1 -and $script:sim.running -and $script:sim.live -eq 'old' -and $script:sim.migrations -eq 0) 'Unsafe candidate stopped current app' }
             'active' { Assert-That ($result -eq 1 -and $script:sim.running -and $script:sim.migrations -eq 0) 'Active migration was ignored' }
         }
     }

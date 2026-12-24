@@ -179,6 +179,8 @@ function Get-ReleaseManifest {
             ($migration.checksum -isnot [long] -and $migration.checksum -isnot [int]) -or $migration.checksum -lt [int]::MinValue -or $migration.checksum -gt [int]::MaxValue) {
             throw 'Invalid migration metadata'
         }
+        if ([version]$manifest.minimumDeployerVersion -ge [version]'2.0.0' -or $migration.Contains('script')) { Assert-MigrationScript $migration }
+        if ([version]$manifest.minimumDeployerVersion -ge [version]'2.0.0' -or $migration.Contains('sha256')) { Assert-MigrationFingerprint $migration }
         $seen[[string]$migration.version] = $true
     }
     return $manifest
@@ -268,27 +270,57 @@ function Invoke-DatabaseQuery {
     catch { throw 'Database query unavailable' }
 }
 
+function Assert-MigrationScript {
+    param($Migration)
+    if (-not $Migration.Contains('script') -or $Migration['script'] -isnot [string] -or
+        $Migration['script'] -cnotmatch '^(?:[^/\\\r\n\t]+/)*V[0-9]+(?:[._][0-9]+)*__[^/\\\r\n\t]+\.sql$' -or
+        @($Migration['script'].Split('/') | Where-Object { $_ -in @('.', '..') }).Count -gt 0) {
+        throw 'Invalid migration sequence'
+    }
+}
+
+function Assert-MigrationFingerprint {
+    param($Migration)
+    if (-not $Migration.Contains('sha256') -or $Migration['sha256'] -isnot [string] -or
+        $Migration['sha256'] -cnotmatch '^[a-f0-9]{64}$') { throw 'Invalid migration sequence' }
+}
+
 function Assert-Migrations {
-    param($Manifest, [switch]$VerifiedBaseline)
-    $rows = Invoke-DatabaseQuery 'SELECT version, type, checksum, success FROM flyway_schema_history ORDER BY installed_rank'
+    param($Manifest, [switch]$VerifiedBaseline, $Candidate)
+    $rows = Invoke-DatabaseQuery 'SELECT version, type, checksum, success, script FROM flyway_schema_history ORDER BY installed_rank'
     $actual = @{}
+    $scripts = @{}
     foreach ($line in $rows.Split([char]10)) {
         $parts = $line.Trim().Split([char]9)
-        if ($parts.Count -ne 4 -or $parts[0] -notmatch '^[0-9]+(\.[0-9]+)*$' -or
+        if ($parts.Count -ne 5 -or $parts[0] -notmatch '^[0-9]+(\.[0-9]+)*$' -or
             $parts[3] -ne '1' -or $actual.ContainsKey($parts[0])) { throw 'Unexpected Flyway history' }
         if ($parts[1] -ceq 'BASELINE' -and $parts[0] -ceq '1' -and $parts[2] -ceq 'NULL' -and $VerifiedBaseline) {
             $actual[$parts[0]] = $null
-        } elseif ($parts[1] -ceq 'SQL' -and $parts[2] -match '^-?[0-9]+$') {
+        } elseif ($parts[1] -ceq 'SQL' -and $parts[2] -match '^-?[0-9]+$' -and $parts[4]) {
             $actual[$parts[0]] = [int]$parts[2]
+            $scripts[$parts[0]] = $parts[4]
         } else { throw 'Unexpected Flyway history' }
     }
     if ($actual.Count -ne $Manifest.migrations.Count) { throw 'Migration changes require maintenance' }
+    $candidateScripts = @{}
+    if ($Candidate) {
+        foreach ($migration in $Candidate.migrations) {
+            Assert-MigrationScript $migration
+            $candidateScripts[[string]$migration.version] = $migration.script
+        }
+    }
     foreach ($migration in $Manifest.migrations) {
         $version = [string]$migration.version
         if (-not $actual.ContainsKey($version) -or
             ($null -ne $actual[$version] -and $actual[$version] -ne $migration.checksum) -or
             ($null -eq $actual[$version] -and (-not $VerifiedBaseline -or $version -cne '1'))) {
             throw 'Migration changes require maintenance'
+        }
+        if ($null -ne $actual[$version]) {
+            if (($migration.Contains('script') -and $scripts[$version] -cne $migration.script) -or
+                ($Candidate -and (-not $candidateScripts.ContainsKey($version) -or $scripts[$version] -cne $candidateScripts[$version]))) {
+                throw 'Migration changes require maintenance'
+            }
         }
     }
 }
@@ -521,8 +553,12 @@ function Test-MigrationExtension {
     $new = @($Target.migrations)
     if ($old.Count -eq 0 -or $new.Count -lt $old.Count) { throw 'Invalid migration sequence' }
     for ($i = 0; $i -lt $new.Count; $i++) {
+        Assert-MigrationScript $new[$i]
+        Assert-MigrationFingerprint $new[$i]
         if ($i -gt 0 -and (Compare-MigrationVersion $new[$i - 1].version $new[$i].version) -ge 0) { throw 'Invalid migration sequence' }
-        if ($i -lt $old.Count -and ($old[$i].version -cne $new[$i].version -or $old[$i].checksum -ne $new[$i].checksum)) {
+        if ($i -lt $old.Count -and ($old[$i].version -cne $new[$i].version -or $old[$i].checksum -ne $new[$i].checksum -or
+            ($old[$i].Contains('script') -and $old[$i].script -cne $new[$i].script) -or
+            ($old[$i].Contains('sha256') -and $old[$i].sha256 -cne $new[$i].sha256))) {
             throw 'Invalid migration sequence'
         }
     }
