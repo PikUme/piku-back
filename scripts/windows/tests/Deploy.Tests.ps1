@@ -83,7 +83,12 @@ function Set-HistoryRows {
     $script:rows = @(($First -join [char]9), ($Second -join [char]9)) -join [char]10
 }
 Set-HistoryRows @('1', 'SQL', '-123', '1', 'V1__baseline.sql') @('2', 'SQL', '456', '1', 'nested/V2__change.sql')
-Assert-Migrations $manifest
+$historyHash = Assert-Migrations $manifest -ReturnHistoryHash
+Assert-Migrations $manifest -ExpectedHistoryHash $historyHash
+$firstManifest = @{ migrations = @($manifest.migrations[0]) }
+$firstRows = (@('1', 'SQL', '-123', '1', 'V1__baseline.sql') -join [char]9)
+$firstHash = Get-Sha256 $firstRows
+Assert-Migrations $manifest -PrefixHistoryHash $firstHash -PrefixCount 1
 Assert-Migrations $legacyManifest -Candidate $manifest
 $renamed = @{ migrations = @(@{ version = '1'; checksum = -123; script = 'V1__renamed.sql'; sha256 = ('a' * 64) }, @{ version = '2'; checksum = 456; script = 'nested/V2__change.sql'; sha256 = ('a' * 64) }) }
 Assert-Throws { Assert-Migrations $legacyManifest -Candidate $renamed }
@@ -93,7 +98,11 @@ Assert-Throws { Assert-Migrations $manifest }
 Set-HistoryRows @('1', 'BASELINE', 'NULL', '1', '<< Flyway Baseline >>') @('2', 'SQL', '456', '1', 'nested/V2__change.sql')
 Assert-Throws { Assert-Migrations $manifest }
 Assert-Migrations $manifest -VerifiedBaseline
+Assert-Throws { Assert-Migrations $manifest -VerifiedBaseline -ExpectedHistoryHash $historyHash }
+Assert-Throws { Assert-Migrations $manifest -VerifiedBaseline -PrefixHistoryHash $firstHash -PrefixCount 1 }
 Assert-Migrations $legacyManifest -VerifiedBaseline -Candidate $renamed
+Set-HistoryRows @('2', 'SQL', '456', '1', 'nested/V2__change.sql') @('1', 'SQL', '-123', '1', 'V1__baseline.sql')
+Assert-Throws { Assert-Migrations $manifest -VerifiedBaseline }
 $script:rows = (@('1', 'SQL', 'NULL', '1', 'V1__baseline.sql') -join [char]9)
 Assert-Throws { Assert-Migrations $manifest -VerifiedBaseline }
 $script:rows = (@('1', 'BASELINE', 'NULL', '0', '<< Flyway Baseline >>') -join [char]9)
@@ -230,12 +239,17 @@ function Assert-Infrastructure { }
 function Get-InfraIdentity { return 'db,redis,minio' }
 function Get-SchemaHash { if ($script:sim.drift) { return 'b' * 64 }; return 'a' * 64 }
 function Assert-Migrations {
-    param($Manifest, [switch]$VerifiedBaseline, $Candidate)
+    param($Manifest, [switch]$VerifiedBaseline, $Candidate, [string]$ExpectedHistoryHash, [string]$PrefixHistoryHash,
+        [int]$PrefixCount, [switch]$ReturnHistoryHash)
     $expected = if ($script:sim.database -eq '1.0.0') { $script:old } else { $script:new }
     if ($script:sim.dbMismatch -or $Manifest.migrations.Count -ne $expected.migrations.Count) { throw 'Unexpected Flyway history' }
     for ($i = 0; $i -lt $expected.migrations.Count; $i++) {
         if ($Manifest.migrations[$i].version -ne $expected.migrations[$i].version -or $Manifest.migrations[$i].checksum -ne $expected.migrations[$i].checksum) { throw 'Unexpected Flyway history' }
     }
+    $hash = if ($script:sim.database -eq '1.0.0') { 'a' * 64 } else { 'b' * 64 }
+    if ($script:sim.historyChanged -or ($ExpectedHistoryHash -and $ExpectedHistoryHash -cne $hash) -or
+        ($PrefixHistoryHash -and $PrefixHistoryHash -cne ('a' * 64))) { throw 'Flyway history changed' }
+    if ($ReturnHistoryHash) { return $hash }
 }
 function Assert-Ancestry { param($Previous, $Next) }
 function Assert-Image { param($Manifest) if ($Manifest.version -eq '1.0.0') { return 'old' }; return 'new' }
@@ -253,6 +267,7 @@ function Invoke-FlywayMigration {
     $script:sim.migrations++
     if ($script:sim.exitCode -eq 0) { $script:sim.database = $Manifest.version; $script:sim.drift = $true }
     if ($script:sim.driftOnFailure) { $script:sim.dbMismatch = $true; $script:sim.drift = $true }
+    if ($script:sim.historyOnFailure) { $script:sim.historyChanged = $true }
     return $script:sim.exitCode
 }
 function Invoke-Tool {
@@ -265,9 +280,9 @@ function Invoke-Tool {
 $temp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 [void][IO.Directory]::CreateDirectory($temp)
 try {
-    foreach ($scenario in @('success', 'no-sql', 'flyway-failure', 'partial', 'restore-failure', 'unknown', 'app-failure', 'old-runner', 'interrupted', 'active', 'edited', 'inserted', 'renamed', 'renamed-with-new', 'starting-reconcile', 'starting-hash', 'resume')) {
+    foreach ($scenario in @('success', 'no-sql', 'flyway-failure', 'partial', 'history-drift', 'restore-failure', 'unknown', 'app-failure', 'old-runner', 'interrupted', 'active', 'edited', 'inserted', 'renamed', 'renamed-with-new', 'starting-reconcile', 'starting-hash', 'resume')) {
         $script:StateDirectory = Join-Path $temp $scenario
-        $script:sim = @{ live = 'old'; running = $true; database = '1.0.0'; drift = $false; dbMismatch = $false; driftOnFailure = $false; exitCode = 0; starts = 0; restores = 0; migrations = 0; appFailure = $false; restoreFailure = $false; startFailure = $false; oldRunner = $false; activeMigration = $false }
+        $script:sim = @{ live = 'old'; running = $true; database = '1.0.0'; drift = $false; dbMismatch = $false; driftOnFailure = $false; historyChanged = $false; historyOnFailure = $false; exitCode = 0; starts = 0; restores = 0; migrations = 0; appFailure = $false; restoreFailure = $false; startFailure = $false; oldRunner = $false; activeMigration = $false }
         $script:new.migrations = $extended.migrations
         if ($scenario -eq 'no-sql') { $script:new.migrations = $previous.migrations }
         if ($scenario -in @('renamed', 'renamed-with-new')) {
@@ -277,8 +292,9 @@ try {
         }
         if ($scenario -eq 'edited') { $script:new.migrations = @(@{ version = '1'; checksum = 999; script = 'V1__baseline.sql'; sha256 = ('a' * 64) }, @{ version = '2'; checksum = -45; script = 'V2__change.sql'; sha256 = ('a' * 64) }) }
         if ($scenario -eq 'inserted') { $script:new.migrations = @(@{ version = '1'; checksum = 123; script = 'V1__baseline.sql'; sha256 = ('a' * 64) }, @{ version = '1.5'; checksum = 9; script = 'V1.5__insert.sql'; sha256 = ('a' * 64) }, @{ version = '2'; checksum = -45; script = 'V2__change.sql'; sha256 = ('a' * 64) }) }
-        if ($scenario -in @('flyway-failure', 'partial', 'restore-failure')) { $script:sim.exitCode = 42 }
+        if ($scenario -in @('flyway-failure', 'partial', 'history-drift', 'restore-failure')) { $script:sim.exitCode = 42 }
         if ($scenario -eq 'partial') { $script:sim.driftOnFailure = $true }
+        if ($scenario -eq 'history-drift') { $script:sim.historyOnFailure = $true }
         if ($scenario -eq 'restore-failure') { $script:sim.startFailure = $true }
         if ($scenario -eq 'unknown') { $script:sim.exitCode = 125 }
         if ($scenario -eq 'app-failure') { $script:sim.appFailure = $true }
@@ -290,7 +306,7 @@ try {
             $state = Get-Content -Raw $path | ConvertFrom-Json -AsHashtable
             $state.pending = $script:new; $state['phase'] = 'migrating'; $state.pendingInfra = 'db,redis,minio'
             if ($scenario -in @('starting-reconcile', 'starting-hash')) {
-                $state['phase'] = 'starting'; $state['targetSchemaHash'] = 'b' * 64
+                $state['phase'] = 'starting'; $state['targetSchemaHash'] = 'b' * 64; $state['targetHistoryHash'] = 'b' * 64
                 $state['targetConfigHash'] = if ($scenario -eq 'starting-hash') { 'changed' } else { 'new-hash' }
                 $script:sim.live = 'new'; $script:sim.database = '2.1.0'; $script:sim.drift = $true
             }
@@ -312,7 +328,7 @@ try {
             'starting-hash' { Assert-That ($result -eq 1 -and $state.hold -and $script:sim.restores -eq 0 -and $script:sim.migrations -eq 0) 'Changed configuration was promoted' }
             'resume' { Assert-That ($result -eq 0 -and -not $state.hold -and $script:sim.restores -eq 0) 'Resume did not restore normal operation' }
             'flyway-failure' { Assert-That ($result -eq 1 -and $script:sim.restores -eq 1 -and $script:sim.live -eq 'old' -and -not $state.hold -and 'v2.1.0' -in $state.quarantined) 'Flyway failure did not restore previous app' }
-            { $_ -in @('partial', 'restore-failure') } {
+            { $_ -in @('partial', 'history-drift', 'restore-failure') } {
                 if ($scenario -eq 'partial') {
                     $events = Get-Content (Join-Path $script:StateDirectory 'events.jsonl') | ForEach-Object { $_ | ConvertFrom-Json -AsHashtable }
                     Assert-That ($events[-1].reason -match 'history: Unexpected Flyway history' -and $events[-1].reason -match 'schema: Schema fingerprint changed') 'History and schema differences were not both recorded'

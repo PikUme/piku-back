@@ -21,7 +21,7 @@ function Write-Event {
 }
 
 function Assert-Recorded {
-    param($Manifest, [string]$Hash, [string]$SchemaHash, [switch]$RunningOnly)
+    param($Manifest, [string]$Hash, [string]$SchemaHash, [switch]$RunningOnly, [string]$HistoryHash)
     if (-not $RunningOnly) {
         $computed = Get-AppConfigHash (Get-ImageReference $Manifest)
         if ($computed -cne $Hash) { throw 'Recorded configuration changed' }
@@ -31,21 +31,23 @@ function Assert-Recorded {
     Assert-App $Manifest -Proxied
     Assert-Infrastructure
     Assert-Schema $SchemaHash
-    Assert-Migrations $Manifest -VerifiedBaseline
+    Assert-Migrations $Manifest -VerifiedBaseline -ExpectedHistoryHash $HistoryHash
 }
 
 
 function Complete-Deployment {
-    param($State, $Target, [string]$ConfigHash, [string]$SchemaHash)
+    param($State, $Target, [string]$ConfigHash, [string]$SchemaHash, [string]$HistoryHash)
     $State.current = $Target
     $State.configHash = $ConfigHash
     $State.schemaHash = $SchemaHash
+    $State['historyHash'] = $HistoryHash
     $State.pending = $null
     $State.pendingInfra = $null
     $State.pendingSince = $null
     $State['phase'] = $null
     $State['targetSchemaHash'] = $null
     $State['targetConfigHash'] = $null
+    $State['targetHistoryHash'] = $null
     $State['previousContainerId'] = $null
     $State['rollbackRequired'] = $false
     $State['rollbackReason'] = $null
@@ -57,7 +59,8 @@ function Restore-AfterFlywayFailure {
     $State.hold = $true
     $State['phase'] = 'migration-failed'
     $State.quarantined = @(@($State.quarantined) + @('v' + $Target.version) | Select-Object -Unique)
-    Write-State $State
+    $stateSaved = $true
+    try { Write-State $State } catch { $stateSaved = $false }
     $appRestored = $false
     $appReason = ''
     $history = 'unavailable'
@@ -71,12 +74,12 @@ function Restore-AfterFlywayFailure {
     try { Assert-InfraIdentity $State.pendingInfra; $infra = 'matched' }
     catch { $infra = Get-FailureReason $_ }
     if ($infra -eq 'matched') {
-        try { Assert-Migrations $State.current -VerifiedBaseline; $history = 'matched' }
+        try { Assert-Migrations $State.current -VerifiedBaseline -ExpectedHistoryHash $State.historyHash; $history = 'matched' }
         catch { $history = Get-FailureReason $_ }
         try { Assert-Schema $State.schemaHash; $schema = 'matched' }
         catch { $schema = Get-FailureReason $_ }
     }
-    if ($appRestored -and $history -eq 'matched' -and $schema -eq 'matched') {
+    if ($stateSaved -and $appRestored -and $history -eq 'matched' -and $schema -eq 'matched') {
         $State.hold = $false
         $State.pending = $null
         $State.pendingInfra = $null
@@ -89,7 +92,7 @@ function Restore-AfterFlywayFailure {
         Write-Event 'rolled-back' 'flyway' $Target 'Flyway failed; previous app restored; database checks matched'
     } else {
         Write-State $State
-        $reason = "Flyway failed; app restored: $appRestored; app: $appReason; infrastructure: $infra; history: $history; schema: $schema"
+        $reason = "Flyway failed; app restored: $appRestored; app: $appReason; infrastructure: $infra; history: $history; schema: $schema; state saved: $stateSaved"
         Write-Event 'held' 'flyway' $Target $reason
     }
     return 1
@@ -134,7 +137,8 @@ function Invoke-Deployment {
                 $quarantine = @($state.quarantined)
                 if ($state.pending) { $quarantine = @(@($quarantine) + @('v' + $state.pending.version) | Select-Object -Unique) }
             }
-            $state = @{ schema = 1; current = $manifest; configHash = $hash; schemaHash = $TrustedSchemaHash; quarantined = $quarantine; pending = $null; pendingInfra = $null; pendingSince = $null; hold = $false }
+            $historyHash = Assert-Migrations $manifest -VerifiedBaseline -ReturnHistoryHash
+            $state = @{ schema = 1; current = $manifest; configHash = $hash; schemaHash = $TrustedSchemaHash; historyHash = $historyHash; quarantined = $quarantine; pending = $null; pendingInfra = $null; pendingSince = $null; hold = $false }
             Write-State $state
             Write-Event 'adopted' $stage
             return 0
@@ -152,7 +156,8 @@ function Invoke-Deployment {
         if ($Action -eq 'Resume') {
             $stage = 'resume'
             Assert-AppRuntime
-            Assert-Recorded $state.current $state.configHash $state.schemaHash
+            Assert-Recorded $state.current $state.configHash $state.schemaHash -HistoryHash $state['historyHash']
+            $state['historyHash'] = Assert-Migrations $state.current -VerifiedBaseline -ExpectedHistoryHash $state['historyHash'] -ReturnHistoryHash
             if ($state.pending) { $state.quarantined = @(@($state.quarantined) + @('v' + $state.pending.version) | Select-Object -Unique) }
             $state.pending = $null
             $state['rollbackRequired'] = $false
@@ -160,6 +165,7 @@ function Invoke-Deployment {
             $state['phase'] = $null
             $state['targetSchemaHash'] = $null
             $state['targetConfigHash'] = $null
+            $state['targetHistoryHash'] = $null
             $state['previousContainerId'] = $null
             $state.pendingInfra = $null
             $state.pendingSince = $null
@@ -173,14 +179,14 @@ function Invoke-Deployment {
         if ($state.pending) {
             $target = $state.pending
             # Only a recorded completed migration may be reconciled. Never rerun it or start an old app here.
-            if ($state['phase'] -eq 'starting' -and $state['targetSchemaHash'] -match '^[a-f0-9]{64}$') {
+            if ($state['phase'] -eq 'starting' -and $state['targetSchemaHash'] -match '^[a-f0-9]{64}$' -and $state['targetHistoryHash'] -match '^[a-f0-9]{64}$') {
                 try {
                     Assert-AppRuntime
                     Assert-InfraIdentity $state.pendingInfra
                     $targetHash = Get-AppConfigHash (Get-ImageReference $target)
                     if ($targetHash -cne $state['targetConfigHash']) { throw 'Recorded configuration changed' }
-                    Assert-Recorded $target $targetHash $state.targetSchemaHash
-                    Complete-Deployment $state $target $targetHash $state.targetSchemaHash
+                    Assert-Recorded $target $targetHash $state.targetSchemaHash -HistoryHash $state.targetHistoryHash
+                    Complete-Deployment $state $target $targetHash $state.targetSchemaHash $state.targetHistoryHash
                     Write-Event 'recovered-success' $stage $target
                     return 0
                 } catch { $reason = Get-FailureReason $_ }
@@ -192,7 +198,11 @@ function Invoke-Deployment {
             return 1
         }
         $stage = 'preflight-current'
-        Assert-Recorded $state.current $state.configHash $state.schemaHash -RunningOnly
+        Assert-Recorded $state.current $state.configHash $state.schemaHash -RunningOnly -HistoryHash $state['historyHash']
+        if (-not $state['historyHash']) {
+            $state['historyHash'] = Assert-Migrations $state.current -VerifiedBaseline -ReturnHistoryHash
+            Write-State $state
+        }
         $stage = 'discover'
         $tag = Get-LatestTag $state.current.version $state.quarantined
         if (-not $tag) { return 0 }
@@ -203,7 +213,7 @@ function Invoke-Deployment {
         if ([version]$target.minimumDeployerVersion -lt [version]'2.0.0') { throw 'Migration runner unavailable' }
         $stage = 'preflight-app'
         Assert-AppRuntime
-        Assert-Recorded $state.current $state.configHash $state.schemaHash
+        Assert-Recorded $state.current $state.configHash $state.schemaHash -HistoryHash $state.historyHash
         $stage = 'pull'
         $env:APP_IMAGE = Get-ImageReference $target
         $null = Invoke-Compose @('pull', 'app')
@@ -212,9 +222,9 @@ function Invoke-Deployment {
         $stage = 'preflight-target'
         Assert-Infrastructure
         Assert-Schema $state.schemaHash
-        Assert-Migrations $state.current -VerifiedBaseline -Candidate $target
+        Assert-Migrations $state.current -VerifiedBaseline -Candidate $target -ExpectedHistoryHash $state.historyHash
         $targetHash = Get-AppConfigHash (Get-ImageReference $target)
-        Assert-Recorded $state.current $state.configHash $state.schemaHash
+        Assert-Recorded $state.current $state.configHash $state.schemaHash -HistoryHash $state.historyHash
         $stage = 'replace'
         Assert-Schema $state.schemaHash
         $previous = Get-ServiceContainer 'app'
@@ -224,6 +234,7 @@ function Invoke-Deployment {
         $state['previousContainerId'] = $previous.Id
         $state['targetSchemaHash'] = $null
         $state['targetConfigHash'] = $targetHash
+        $state['targetHistoryHash'] = $null
         $state['rollbackRequired'] = $false
         $state['rollbackReason'] = $null
         $state.pendingSince = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
@@ -233,6 +244,7 @@ function Invoke-Deployment {
         $stopped = Get-ServiceContainer 'app' -IncludeStopped
         if ($stopped.Id -cne $state.previousContainerId -or $stopped.State.Running) { throw 'Previous app container changed' }
         $targetSchemaHash = $state.schemaHash
+        $targetHistoryHash = $state.historyHash
         if ($hasMigrations) {
             $stage = 'flyway'
             $state['phase'] = 'migrating'
@@ -241,20 +253,21 @@ function Invoke-Deployment {
             if ($exitCode -eq 42) { return (Restore-AfterFlywayFailure $state $target) }
             if ($exitCode -ne 0) { throw 'Migration result unknown' }
             Assert-InfraIdentity $state.pendingInfra
-            Assert-Migrations $target -VerifiedBaseline
+            $targetHistoryHash = Assert-Migrations $target -VerifiedBaseline -PrefixHistoryHash $state.historyHash -PrefixCount $state.current.migrations.Count -ReturnHistoryHash
             $targetSchemaHash = Get-SchemaHash
         }
         $stage = 'replace'
         $state['phase'] = 'starting'
         $state['targetSchemaHash'] = $targetSchemaHash
+        $state['targetHistoryHash'] = $targetHistoryHash
         Write-State $state
         Set-App $target
         $stage = 'verify'
         Wait-App $target
         Assert-InfraIdentity $state.pendingInfra
-        Assert-Migrations $target -VerifiedBaseline
+        Assert-Migrations $target -VerifiedBaseline -ExpectedHistoryHash $targetHistoryHash
         Assert-Schema $targetSchemaHash
-        Complete-Deployment $state $target $targetHash $targetSchemaHash
+        Complete-Deployment $state $target $targetHash $targetSchemaHash $targetHistoryHash
         Write-Event 'deployed' $stage $target
     } catch {
         $reason = Get-FailureReason $_

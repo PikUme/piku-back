@@ -29,7 +29,7 @@ function Get-FailureReason {
         'Database query unavailable', 'App replacement failed', 'Image unavailable',
         'App runtime unavailable', 'Firebase path missing', 'App database read failed', 'Compose operation denied',
         'Migration runner unavailable', 'Migration already running', 'Migration result unknown', 'Invalid migration sequence',
-        'Previous app container changed', 'Previous app restart failed')
+        'Previous app container changed', 'Previous app restart failed', 'Flyway history changed')
     if ($message -eq 'App verification timed out' -and $ErrorRecord.Exception.Data.Contains('LastReason')) {
         $last = $ErrorRecord.Exception.Data['LastReason']
         if ($last -in $allowed -or $last -eq 'Operation failed') { return "$message ($last)" }
@@ -286,11 +286,13 @@ function Assert-MigrationFingerprint {
 }
 
 function Assert-Migrations {
-    param($Manifest, [switch]$VerifiedBaseline, $Candidate)
+    param($Manifest, [switch]$VerifiedBaseline, $Candidate, [string]$ExpectedHistoryHash, [string]$PrefixHistoryHash,
+        [int]$PrefixCount, [switch]$ReturnHistoryHash)
     $rows = Invoke-DatabaseQuery 'SELECT version, type, checksum, success, script FROM flyway_schema_history ORDER BY installed_rank'
+    $lines = @($rows.Split([char]10) | ForEach-Object { $_.TrimEnd([char]13) })
     $actual = @{}
     $scripts = @{}
-    foreach ($line in $rows.Split([char]10)) {
+    foreach ($line in $lines) {
         $parts = $line.Trim().Split([char]9)
         if ($parts.Count -ne 5 -or $parts[0] -notmatch '^[0-9]+(\.[0-9]+)*$' -or
             $parts[3] -ne '1' -or $actual.ContainsKey($parts[0])) { throw 'Unexpected Flyway history' }
@@ -302,6 +304,15 @@ function Assert-Migrations {
         } else { throw 'Unexpected Flyway history' }
     }
     if ($actual.Count -ne $Manifest.migrations.Count) { throw 'Migration changes require maintenance' }
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i].Split([char]9)[0] -cne [string]$Manifest.migrations[$i].version) { throw 'Flyway history changed' }
+    }
+    $historyHash = Get-Sha256 ($lines -join [char]10)
+    if ($ExpectedHistoryHash -and $historyHash -cne $ExpectedHistoryHash) { throw 'Flyway history changed' }
+    if ($PrefixHistoryHash) {
+        if ($PrefixCount -lt 1 -or $PrefixCount -gt $lines.Count -or
+            (Get-Sha256 ($lines[0..($PrefixCount - 1)] -join [char]10)) -cne $PrefixHistoryHash) { throw 'Flyway history changed' }
+    }
     $candidateScripts = @{}
     if ($Candidate) {
         foreach ($migration in $Candidate.migrations) {
@@ -323,6 +334,7 @@ function Assert-Migrations {
             }
         }
     }
+    if ($ReturnHistoryHash) { return $historyHash }
 }
 
 function Get-SchemaHash {
