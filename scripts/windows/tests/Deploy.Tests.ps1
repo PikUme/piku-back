@@ -1,5 +1,5 @@
 # CI에서 배포와 작업 등록을 모의 상태로 검사한다.
-# 스키마 변경 차단, 앱 복구와 실패 버전 재시도 방지를 확인한다.
+# 새 SQL 적용과 Flyway 실패 시에만 직전 앱을 복구하는지 확인한다.
 
 [CmdletBinding()]
 param()
@@ -72,36 +72,6 @@ try {
     Remove-Item -LiteralPath $fixtureDirectory -Recurse -Force
 }
 
-$savedHash = (Get-Command Get-AppConfigHash).ScriptBlock
-$savedContainer = (Get-Command Get-ServiceContainer).ScriptBlock
-$savedImage = (Get-Command Assert-Image).ScriptBlock
-try {
-    $script:previousHash = 'recorded-hash'
-    $script:containerCalls = 0
-    function Get-AppConfigHash {
-        param([string]$Reference)
-        if ($Reference.EndsWith('@old')) { return $script:previousHash }
-        return 'target-hash'
-    }
-    function Get-ServiceContainer {
-        $script:containerCalls++
-        return @{ Image = 'new'; Config = @{ Labels = @{ 'com.docker.compose.config-hash' = 'target-hash' } } }
-    }
-    function Assert-Image { param($Manifest) return $Manifest.digest }
-    $previous = @{ digest = 'old' }
-    $target = @{ digest = 'new' }
-    Assert-ReplacementTarget $previous $target 'recorded-hash'
-    $script:containerCalls = 0
-    $script:previousHash = 'changed-hash'
-    try { Assert-ReplacementTarget $previous $target 'recorded-hash'; throw 'Expected failure' }
-    catch { Assert-That ($_.Exception.Message -ceq 'Recorded configuration changed') 'Changed baseline must block promotion' }
-    Assert-That ($script:containerCalls -eq 0) 'Baseline must be checked before target inspection'
-} finally {
-    Set-Item Function:Get-AppConfigHash -Value $savedHash
-    Set-Item Function:Get-ServiceContainer -Value $savedContainer
-    Set-Item Function:Assert-Image -Value $savedImage
-}
-
 function Invoke-Compose {
     param([string[]]$Arguments)
     return $script:rows
@@ -129,10 +99,6 @@ $script:containerIds = ''
 Assert-Throws { Get-ServiceContainer 'app' -IncludeStopped }
 $script:containerIds = ('a' * 12) + [char]10 + ('b' * 12)
 Assert-Throws { Get-ServiceContainer 'app' -IncludeStopped }
-Assert-That (Test-StructuralFailure 'Image binding mismatch' $false) 'Image mismatch must hold'
-Assert-That (Test-StructuralFailure 'Unexpected service container' $false) 'Service mismatch must hold'
-Assert-That (-not (Test-StructuralFailure 'docker failed' $true)) 'Docker outage must defer'
-Assert-That (-not (Test-StructuralFailure 'Database query unavailable' $true)) 'Database outage must defer'
 
 function Assert-Image { param($Manifest) return 'image' }
 function Get-ServiceContainer { param($Service, [switch]$IncludeStopped) return @{ Image = 'image'; State = $script:healthState; NetworkSettings = @{ Networks = @{ 'pikume-prod_default' = @{} } } } }
@@ -159,9 +125,7 @@ foreach ($pair in @(@('docker failed', 'docker failed'), @('PROBE_FAILED', 'App 
 }
 $script:healthState = @{ Running = $true }
 Assert-Throws { Assert-App @{} }
-Assert-Throws { Wait-PendingReady }
 $script:healthState = @{ Running = $true; Health = @{} }
-Assert-Throws { Wait-PendingReady }
 
 function Assert-App { param($Manifest, [switch]$Proxied) throw $script:probeFailure }
 foreach ($probe in @('Proxied API unavailable', 'App health status is not UP', 'sensitive unexpected error')) {
@@ -184,283 +148,155 @@ Assert-That ((Get-LatestTag '1.2.0' @('v1.10.0')) -ceq 'v1.9.0') 'Quarantine fai
 
 function Assert-AppRuntime {
     Assert-That (-not [string]::IsNullOrWhiteSpace($env:APP_IMAGE)) 'App image must be set before runtime checks'
-    $script:runtimeChecks++
 }
-$script:runtimeChecks = 0
 
-$script:old = @{ version = '1.0.0'; digest = 'sha256:old'; commit = 'old'; deploymentMode = 'MAINTENANCE'; migrations = @(@{ version = '1'; checksum = 123 }) }
-$script:new = @{ version = '1.1.0'; digest = 'sha256:new'; commit = 'new'; deploymentMode = 'AUTO'; migrations = @(@{ version = '1'; checksum = 123 }) }
-$script:sim = @{}
-function Get-ReleaseManifest {
-    param([string]$Tag)
-    if ($Tag -eq 'v1.0.0') { return $script:old }
-    if ($Tag -eq 'v1.1.0') { return $script:new }
-    throw 'Unknown tag'
+$script:dockerArguments = @()
+function Invoke-Tool {
+    param([string]$Tool, [string[]]$Arguments)
+    if ($Tool -ne 'docker') { throw 'Unexpected tool' }
+    if ($Arguments[0] -eq 'ps') { return '' }
+    if ($Arguments[0] -eq 'run' -and $Arguments[-1] -ceq 'test -x /app/migrate') { return '' }
+    throw 'Unexpected command'
 }
-function Get-AppConfigHash {
-    param([string]$Reference)
-    if ($script:sim.afterReady -and $script:sim.lookupFault -like 'record-*') { $script:sim.recordChecking = $true }
-    if ($Reference -like '*old') { return 'old-hash' }
-    return 'new-hash'
+function docker {
+    $script:dockerArguments = @($args)
+    $global:LASTEXITCODE = 42
 }
+try {
+    $script:AppRuntimeValues = @{ PROD_DB_USERNAME = 'fixture-user'; PROD_DB_PASSWORD = 'fixture-password' }
+    $runner = @{ minimumDeployerVersion = '2.0.0'; digest = 'sha256:fixture' }
+    Assert-MigrationRunner $runner
+    Assert-Throws { Assert-MigrationRunner @{ minimumDeployerVersion = '1.0.0'; digest = 'sha256:fixture' } }
+    Assert-That ((Invoke-FlywayMigration $runner) -eq 42) 'Flyway exit code was lost'
+    $arguments = $script:dockerArguments -join ' '
+    Assert-That ($arguments.Contains('--name pikume-prod-migrate') -and $arguments.Contains('--pull never') -and
+        $arguments.Contains('--network pikume-prod_default') -and $arguments.Contains('-e PROD_DB_USERNAME -e PROD_DB_PASSWORD') -and
+        $arguments.Contains('--entrypoint /app/migrate') -and $arguments -notmatch 'fixture-user|fixture-password') 'Flyway invocation changed'
+} finally {
+    $script:AppRuntimeValues = $null
+    Remove-Item Function:docker
+}
+
+$previous = @{ migrations = @(@{ version = '1'; checksum = 123 }, @{ version = '2'; checksum = -45 }) }
+$extended = @{ migrations = @(@{ version = '1'; checksum = 123 }, @{ version = '2'; checksum = -45 }, @{ version = '10'; checksum = 789 }) }
+Assert-That (Test-MigrationExtension $previous $extended) 'New SQL was not detected'
+Assert-That (-not (Test-MigrationExtension $previous $previous)) 'Unchanged SQL was detected'
+Assert-That ((Compare-MigrationVersion '10' '2') -gt 0 -and (Compare-MigrationVersion '2.0' '2') -eq 0) 'Version ordering failed'
+foreach ($versions in @(
+    @{ migrations = @(@{ version = '1'; checksum = 123 }) },
+    @{ migrations = @(@{ version = '1'; checksum = 999 }, @{ version = '2'; checksum = -45 }) },
+    @{ migrations = @(@{ version = '1'; checksum = 123 }, @{ version = '1.5'; checksum = 12 }, @{ version = '2'; checksum = -45 }) },
+    @{ migrations = @(@{ version = '1'; checksum = 123 }, @{ version = '2'; checksum = -45 }, @{ version = '2.0'; checksum = 12 }) }
+)) { Assert-Throws { Test-MigrationExtension $previous $versions } }
+
+$script:old = @{ version = '1.0.0'; digest = 'sha256:old'; commit = 'old'; deploymentMode = 'MAINTENANCE'; minimumDeployerVersion = '1.0.0'; migrations = $previous.migrations }
+$script:new = @{ version = '2.1.0'; digest = 'sha256:new'; commit = 'new'; deploymentMode = 'AUTO'; minimumDeployerVersion = '2.0.0'; migrations = $extended.migrations }
+function Get-ReleaseManifest { param($Tag) if ($Tag -eq 'v1.0.0') { return $script:old }; if ($Tag -eq 'v2.1.0') { return $script:new }; throw 'Unknown tag' }
+function Get-AppConfigHash { param($Reference) if ($Reference -like '*old') { return 'old-hash' }; return 'new-hash' }
 function Get-ServiceContainer {
-    param([string]$Service, [switch]$IncludeStopped)
-    if ($script:sim.recordChecking -and $script:sim.lookupFault -eq 'record-container') {
-        $script:sim.lookupFault = $null; $script:sim.recordChecking = $false; $script:sim.afterReady = $false
-        throw 'docker failed'
-    }
-    if ($script:sim.afterReady -and $script:sim.lookupFault -eq 'container') {
-        $script:sim.lookupFault = $null; $script:sim.afterReady = $false
-        throw 'docker failed'
-    }
-    if ($script:sim.missingApp) { throw 'Expected exactly one service container' }
-    if ($script:sim.badLabel) { throw 'Unexpected service container' }
-    return @{ Config = @{ Labels = @{ 'com.docker.compose.config-hash' = ($script:sim.live + '-hash') } }; Image = $script:sim.live; State = @{ Running = $script:sim.running; Health = @{ Status = 'healthy' } } }
+    param($Service, [switch]$IncludeStopped)
+    $hash = $script:sim.live + '-hash'
+    $id = 'a' * 64
+    return @{ Id = $id; Image = $script:sim.live; Config = @{ Labels = @{ 'com.docker.compose.config-hash' = $hash } }; State = @{ Running = $script:sim.running } }
 }
 function Assert-App {
     param($Manifest, [switch]$Proxied)
-    if ($script:sim.recordChecking -and $script:sim.lookupFault -eq 'record-health') {
-        $script:sim.lookupFault = $null; $script:sim.recordChecking = $false; $script:sim.afterReady = $false
-        throw 'docker failed'
-    }
-    if ($script:sim.recordChecking) { $null = Assert-Image $Manifest }
-    if ($script:sim.previousProbeBroken -and $Manifest.version -eq '1.0.0') { throw 'Proxied API unavailable' }
-    if ($script:sim.probeBroken -and $Manifest.version -eq '1.1.0') { throw 'Proxied API unavailable' }
-    if (-not $script:sim.running -or $script:sim.live -ne $(if ($Manifest.version -eq '1.0.0') { 'old' } else { 'new' })) { throw 'App unavailable' }
+    $expected = if ($Manifest.version -eq '1.0.0') { 'old' } else { 'new' }
+    if (-not $script:sim.running -or $script:sim.live -ne $expected -or ($expected -eq 'new' -and $script:sim.appFailure) -or ($expected -eq 'old' -and $script:sim.restoreFailure)) { throw 'App health status is not UP' }
 }
-function Assert-Infrastructure {
-    if ($script:sim.failNextInfra) { $script:sim.failNextInfra = $false; throw 'docker failed' }
-    if ($script:sim.structuralBroken) { throw 'Unexpected infrastructure image' }; if ($script:sim.infraBroken) { throw 'docker failed' } }
-function Get-SchemaHash {
-    if ($script:sim.afterReady -and $script:sim.lookupFault -eq 'rollback-schema') {
-        $script:sim.lookupFault = $null; $script:sim.afterReady = $false
-        throw 'Database query unavailable'
-    }
-    if ($script:sim.schemaDrift) { return 'b' * 64 }; return 'a' * 64 }
-function Wait-PendingReady { $script:sim.afterReady = $true; if ($script:sim.starting) { return 'starting' }; if ($script:sim.running) { return 'healthy' }; return 'stopped' }
+function Wait-App { param($Manifest) Assert-App $Manifest -Proxied }
+function Assert-Infrastructure { }
 function Get-InfraIdentity { return 'db,redis,minio' }
-function Assert-Migrations { param($Manifest, [switch]$VerifiedBaseline)
-    if ($script:sim.recordChecking -and $script:sim.lookupFault -eq 'record-db') {
-        $script:sim.lookupFault = $null; $script:sim.recordChecking = $false; $script:sim.afterReady = $false
-        throw 'Database query unavailable'
+function Get-SchemaHash { if ($script:sim.drift) { return 'b' * 64 }; return 'a' * 64 }
+function Assert-Migrations {
+    param($Manifest, [switch]$VerifiedBaseline)
+    $expected = if ($script:sim.database -eq '1.0.0') { $script:old } else { $script:new }
+    if ($script:sim.dbMismatch -or $Manifest.migrations.Count -ne $expected.migrations.Count) { throw 'Unexpected Flyway history' }
+    for ($i = 0; $i -lt $expected.migrations.Count; $i++) {
+        if ($Manifest.migrations[$i].version -ne $expected.migrations[$i].version -or $Manifest.migrations[$i].checksum -ne $expected.migrations[$i].checksum) { throw 'Unexpected Flyway history' }
     }
-    if ($script:sim.migrationBlocked -and $Manifest.version -eq '1.1.0') { throw 'Migration change' } }
-function Assert-Ancestry { param($Previous, $Next) }
-function Get-LatestTag {
-    param($Current, $Quarantined)
-    if ($Current -eq '1.0.0' -and 'v1.1.0' -notin $Quarantined) { return 'v1.1.0' }
-    return $null
 }
-function Assert-Image { param($Manifest)
-    $kind = if ($Manifest.version -eq '1.0.0') { 'previous' } else { 'target' }
-    if ($script:sim.recordChecking -and $script:sim.lookupFault -eq ('record-image-' + $kind)) {
-        $script:sim.lookupFault = $null; $script:sim.recordChecking = $false; $script:sim.afterReady = $false
-        throw 'docker failed'
-    }
-    if ($script:sim.afterReady -and $script:sim.lookupFault -eq $kind) {
-        $script:sim.lookupFault = $null; $script:sim.afterReady = $false
-        throw 'docker failed'
-    }
-    if ($script:sim.badImage) { throw 'Image binding mismatch' }; if ($Manifest.version -eq '1.0.0') { return 'old' }; return 'new' }
+function Assert-Ancestry { param($Previous, $Next) }
+function Assert-Image { param($Manifest) if ($Manifest.version -eq '1.0.0') { return 'old' }; return 'new' }
+function Assert-MigrationRunner { param($Manifest) if ($script:sim.oldRunner) { throw 'Migration runner unavailable' } }
+function Assert-NoMigrationRunning { if ($script:sim.activeMigration) { throw 'Migration already running' } }
+function Get-LatestTag { param($Current, $Quarantined) if ($Current -eq '1.0.0' -and 'v2.1.0' -notin $Quarantined) { return 'v2.1.0' }; return $null }
 function Invoke-Compose {
     param([string[]]$Arguments)
     if ($Arguments[0] -eq 'stop') { $script:sim.running = $false }
-    if ($Arguments[0] -notin @('stop', 'pull')) { throw 'Unexpected compose action' }
+    elseif ($Arguments[0] -ne 'pull') { throw 'Unexpected compose action' }
 }
-function Set-App {
+function Set-App { param($Manifest) $script:sim.live = 'new'; $script:sim.running = $true; $script:sim.starts++ }
+function Invoke-FlywayMigration {
     param($Manifest)
-    if ($script:sim.rollbackBroken -and $Manifest.version -eq '1.0.0') { throw 'App replacement failed' }
-    $script:sim.live = if ($Manifest.version -eq '1.0.0') { 'old' } else { 'new' }
-    $script:sim.running = $true
+    $script:sim.migrations++
+    if ($script:sim.exitCode -eq 0) { $script:sim.database = $Manifest.version; $script:sim.drift = $true }
+    if ($script:sim.driftOnFailure) { $script:sim.dbMismatch = $true; $script:sim.drift = $true }
+    return $script:sim.exitCode
 }
-function Wait-App {
-    param($Manifest, [int]$TimeoutSeconds = 360)
-    if ($script:sim.previousProbeBroken -and $Manifest.version -eq '1.0.0') { throw 'Proxied API unavailable' }
-    if ($script:sim.probeBroken -and $Manifest.version -eq '1.1.0') {
-        if ($script:sim.breakOnRecheck) { $script:sim.structuralBroken = $true }
-        throw 'App verification timed out'
-    }
-    if ($script:sim.healthBroken -and $Manifest.version -eq '1.1.0') {
-        if ($script:sim.driftOnFailure) { $script:sim.schemaDrift = $true }
-        throw 'App verification timed out'
-    }
-    Assert-App $Manifest
-    if ($script:sim.failPostTarget -and $Manifest.version -eq '1.1.0') { $script:sim.failNextInfra = $true; $script:sim.failPostTarget = $false }
-    if ($script:sim.failPostPrevious -and $Manifest.version -eq '1.0.0') { $script:sim.failNextInfra = $true; $script:sim.failPostPrevious = $false }
+function Invoke-Tool {
+    param($Tool, [string[]]$Arguments)
+    if ($Tool -ne 'docker' -or $Arguments[0] -ne 'start' -or $Arguments[1] -ne ('a' * 64)) { throw 'Unexpected tool action' }
+    $script:sim.restores++
+    if ($script:sim.startFailure) { throw 'docker failed' }
+    $script:sim.live = 'old'; $script:sim.running = $true
 }
-
 $temp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 [void][IO.Directory]::CreateDirectory($temp)
 try {
-    foreach ($scenario in @('success', 'rollback', 'hold', 'migration', 'interrupted', 'transient', 'starting', 'pending-probe', 'previous-probe', 'missing-app', 'bad-label', 'bad-image', 'second-mismatch', 'previous-running', 'adopt-pending', 'lookup-container', 'lookup-target', 'lookup-previous', 'lookup-rollback-schema', 'lookup-record-container', 'lookup-record-image-target', 'lookup-record-image-previous', 'lookup-record-db', 'lookup-record-health', 'rollback-persist', 'postcheck', 'rollback-postcheck', 'pending-start-timeout', 'baseline-checksum', 'drift', 'rollback-drift')) {
+    foreach ($scenario in @('success', 'no-sql', 'flyway-failure', 'partial', 'restore-failure', 'unknown', 'app-failure', 'old-runner', 'interrupted', 'active', 'edited', 'inserted', 'starting-reconcile', 'starting-hash', 'resume')) {
         $script:StateDirectory = Join-Path $temp $scenario
-        $script:sim = @{ live = 'old'; running = $true; healthBroken = $false; rollbackBroken = $false; migrationBlocked = $false; infraBroken = $false; schemaDrift = $false; driftOnFailure = $false; starting = $false; probeBroken = $false; previousProbeBroken = $false; missingApp = $false; badLabel = $false; badImage = $false; structuralBroken = $false; breakOnRecheck = $false; afterReady = $false; recordChecking = $false; lookupFault = $null; failNextInfra = $false; failPostTarget = $false; failPostPrevious = $false }
-        $env:APP_IMAGE = $null
+        $script:sim = @{ live = 'old'; running = $true; database = '1.0.0'; drift = $false; dbMismatch = $false; driftOnFailure = $false; exitCode = 0; starts = 0; restores = 0; migrations = 0; appFailure = $false; restoreFailure = $false; startFailure = $false; oldRunner = $false; activeMigration = $false }
+        $script:new.migrations = $extended.migrations
+        if ($scenario -eq 'no-sql') { $script:new.migrations = $previous.migrations }
+        if ($scenario -eq 'edited') { $script:new.migrations = @(@{ version = '1'; checksum = 999 }, @{ version = '2'; checksum = -45 }) }
+        if ($scenario -eq 'inserted') { $script:new.migrations = @(@{ version = '1'; checksum = 123 }, @{ version = '1.5'; checksum = 9 }, @{ version = '2'; checksum = -45 }) }
+        if ($scenario -in @('flyway-failure', 'partial', 'restore-failure')) { $script:sim.exitCode = 42 }
+        if ($scenario -eq 'partial') { $script:sim.driftOnFailure = $true }
+        if ($scenario -eq 'restore-failure') { $script:sim.startFailure = $true }
+        if ($scenario -eq 'unknown') { $script:sim.exitCode = 125 }
+        if ($scenario -eq 'app-failure') { $script:sim.appFailure = $true }
+        if ($scenario -eq 'old-runner') { $script:sim.oldRunner = $true }
         Assert-That ((Invoke-Deployment 'Initialize' 'v1.0.0' ('a' * 64)) -eq 0) 'Initialization failed'
-        if ($scenario -in @('rollback', 'hold', 'rollback-postcheck')) { $script:sim.healthBroken = $true }
-        if ($scenario -eq 'postcheck') { $script:sim.failPostTarget = $true }
-        if ($scenario -eq 'rollback-postcheck') { $script:sim.failPostPrevious = $true }
-        if ($scenario -eq 'hold') { $script:sim.rollbackBroken = $true }
-        if ($scenario -eq 'migration') { $script:sim.migrationBlocked = $true }
-        if ($scenario -eq 'baseline-checksum') { $script:new.migrations[0].checksum = 999 }
-        if ($scenario -eq 'drift') { $script:sim.schemaDrift = $true }
-        if ($scenario -eq 'rollback-drift') { $script:sim.healthBroken = $true; $script:sim.driftOnFailure = $true }
-        if ($scenario -in @('interrupted', 'transient', 'starting', 'pending-probe', 'previous-probe', 'missing-app', 'bad-label', 'bad-image', 'second-mismatch', 'previous-running', 'adopt-pending', 'lookup-container', 'lookup-target', 'lookup-previous', 'lookup-rollback-schema', 'lookup-record-container', 'lookup-record-image-target', 'lookup-record-image-previous', 'lookup-record-db', 'lookup-record-health', 'rollback-persist', 'pending-start-timeout')) {
+        if ($scenario -eq 'active') { $script:sim.activeMigration = $true }
+        if ($scenario -in @('interrupted', 'starting-reconcile', 'starting-hash', 'resume')) {
             $path = Join-Path $script:StateDirectory 'state.json'
-            $s = Get-Content -Raw $path | ConvertFrom-Json -AsHashtable
-            $s.pending = $script:new
-            $s.pendingInfra = 'db,redis,minio'
-            $s.pendingSince = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-            if ($scenario -like 'lookup-record-*') { $s.pendingSince = [DateTimeOffset]::UtcNow.AddMinutes(-11).ToUnixTimeSeconds() }
-            if ($scenario -eq 'pending-start-timeout') { $s.pendingSince = [DateTimeOffset]::UtcNow.AddMinutes(-11).ToUnixTimeSeconds() }
-            Write-State $s
-            $script:sim.running = $false
-            if ($scenario -like 'lookup-*') {
-                $script:sim.live = 'new'; $script:sim.running = $true
-                $script:sim.lookupFault = $scenario.Substring(7)
-                if ($scenario -eq 'lookup-rollback-schema') { $script:sim.live = 'old'; $script:sim.running = $false }
-                if ($scenario -eq 'lookup-record-image-previous') { $script:sim.live = 'old' }
+            $state = Get-Content -Raw $path | ConvertFrom-Json -AsHashtable
+            $state.pending = $script:new; $state['phase'] = 'migrating'; $state.pendingInfra = 'db,redis,minio'
+            if ($scenario -in @('starting-reconcile', 'starting-hash')) {
+                $state['phase'] = 'starting'; $state['targetSchemaHash'] = 'b' * 64
+                $state['targetConfigHash'] = if ($scenario -eq 'starting-hash') { 'changed' } else { 'new-hash' }
+                $script:sim.live = 'new'; $script:sim.database = '2.1.0'; $script:sim.drift = $true
             }
-            if ($scenario -in @('previous-running', 'adopt-pending')) { $script:sim.running = $true }
-            if ($scenario -eq 'bad-label') { $script:sim.badLabel = $true }
-            if ($scenario -eq 'bad-image') { $script:sim.badImage = $true }
-            if ($scenario -eq 'second-mismatch') {
-                $script:sim.live = 'new'; $script:sim.running = $true
-                $script:sim.probeBroken = $true; $script:sim.breakOnRecheck = $true
-            }
-            if ($scenario -eq 'missing-app') { $script:sim.missingApp = $true }
-            if ($scenario -eq 'previous-probe') { $script:sim.running = $true; $script:sim.previousProbeBroken = $true }
-            if ($scenario -eq 'transient') { $script:sim.infraBroken = $true }
-            if ($scenario -eq 'rollback-persist') {
-                $script:sim.live = 'new'; $script:sim.running = $true; $script:sim.probeBroken = $true
-                $script:sim.lookupFault = 'rollback-schema'
-                $s.pendingSince = [DateTimeOffset]::UtcNow.AddMinutes(-11).ToUnixTimeSeconds()
-                Write-State $s
-            }
-            if ($scenario -eq 'pending-probe') { $script:sim.live = 'new'; $script:sim.running = $true; $script:sim.probeBroken = $true }
-            if ($scenario -in @('starting', 'pending-start-timeout')) { $script:sim.live = 'new'; $script:sim.running = $true; $script:sim.starting = $true }
+            if ($scenario -eq 'resume') {
+                $state.hold = $true; Write-State $state
+                Assert-That ((Invoke-Deployment 'Resume' '') -eq 0) 'Resume failed'
+                $state = Get-Content -Raw $path | ConvertFrom-Json -AsHashtable
+                Assert-That (-not $state.pending -and -not $state.hold -and -not $state['phase'] -and -not $state['targetConfigHash']) 'Resume did not clear phase'
+            } else { Write-State $state }
         }
         $result = Invoke-Deployment 'Run' ''
         $state = Get-Content -Raw (Join-Path $script:StateDirectory 'state.json') | ConvertFrom-Json -AsHashtable
         switch ($scenario) {
-            'success' {
-                Assert-That ($result -eq 0 -and $state.current.version -eq '1.1.0' -and -not $state.pending) 'Deployment failed'
-                $checks = $script:runtimeChecks
-                Assert-That ((Invoke-Deployment 'Run' '') -eq 0 -and $script:runtimeChecks -eq $checks) 'Idle deployment queried credentials'
+            { $_ -in @('success', 'no-sql') } {
+                Assert-That ($result -eq 0 -and $state.current.version -eq '2.1.0' -and -not $state.pending -and $script:sim.restores -eq 0) 'Deployment failed'
+                Assert-That ($script:sim.migrations -eq $(if ($scenario -eq 'success') { 1 } else { 0 })) 'Unexpected migration count'
             }
-            'rollback' { Assert-That ($result -eq 1 -and $state.current.version -eq '1.0.0' -and 'v1.1.0' -in $state.quarantined -and -not $state.hold) 'Rollback failed' }
-            'transient' {
-                Assert-That ($result -eq 1 -and $state.pending -and -not $state.hold) 'Transient outage held permanently'
-                $state.pendingSince = [DateTimeOffset]::UtcNow.AddMinutes(-11).ToUnixTimeSeconds()
-                Write-State $state
-                Assert-That ((Invoke-Deployment 'Run' '') -eq 1) 'Expired outage did not defer'
-                $state = Get-Content -Raw (Join-Path $script:StateDirectory 'state.json') | ConvertFrom-Json -AsHashtable
-                Assert-That ($state.pending -and -not $state.hold) 'Unavailable Docker caused a hold'
-                $script:sim.infraBroken = $false
-                Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.running) 'Transient recovery failed'
+            'starting-reconcile' { Assert-That ($result -eq 0 -and $state.current.version -eq '2.1.0' -and $script:sim.migrations -eq 0) 'Completed deployment was not reconciled' }
+            'starting-hash' { Assert-That ($result -eq 1 -and $state.hold -and $script:sim.restores -eq 0 -and $script:sim.migrations -eq 0) 'Changed configuration was promoted' }
+            'resume' { Assert-That ($result -eq 0 -and -not $state.hold -and $script:sim.restores -eq 0) 'Resume did not restore normal operation' }
+            'flyway-failure' { Assert-That ($result -eq 1 -and $script:sim.restores -eq 1 -and $script:sim.live -eq 'old' -and -not $state.hold -and 'v2.1.0' -in $state.quarantined) 'Flyway failure did not restore previous app' }
+            { $_ -in @('partial', 'restore-failure') } {
+                Assert-That ($result -eq 1 -and $script:sim.restores -eq 1 -and $state.hold -and 'v2.1.0' -in $state.quarantined) 'Failed recovery did not hold'
             }
-            'rollback-persist' {
-                Assert-That ($result -eq 1 -and $state.pending -and $state.rollbackRequired -and
-                    @($state.quarantined | Where-Object { $_ -eq 'v1.1.0' }).Count -eq 1) 'Confirmed failure was not persisted'
-                $script:sim.probeBroken = $false
-                Assert-That ((Invoke-Deployment 'Run' '') -eq 1 -and $script:sim.live -eq 'old') 'Failed target was promoted'
-                $state = Get-Content -Raw (Join-Path $script:StateDirectory 'state.json') | ConvertFrom-Json -AsHashtable
-                Assert-That (-not $state.rollbackRequired -and -not $state.pending -and
-                    @($state.quarantined | Where-Object { $_ -eq 'v1.1.0' }).Count -eq 1) 'Rollback state was not cleared'
+            { $_ -in @('unknown', 'app-failure', 'interrupted') } {
+                Assert-That ($result -eq 1 -and $script:sim.restores -eq 0 -and $state.hold) 'Uncertain or app failure triggered rollback'
+                $count = $script:sim.migrations
+                $null = Invoke-Deployment 'Run' ''
+                Assert-That ($script:sim.migrations -eq $count -and $script:sim.restores -eq 0) 'Interrupted migration was retried'
             }
-            'pending-start-timeout' {
-                Assert-That ($result -eq 1 -and $script:sim.live -eq 'old' -and 'v1.1.0' -in $state.quarantined -and -not $state.hold) 'Timed out startup was not rolled back'
-            }
-            { $_ -in @('postcheck', 'rollback-postcheck') } {
-                $expectedLive = if ($scenario -eq 'postcheck') { 'new' } else { 'old' }
-                $expectedQuarantine = if ($scenario -eq 'postcheck') { 0 } else { 1 }
-                Assert-That ([bool]$state['rollbackRequired'] -eq ($scenario -eq 'rollback-postcheck')) 'Rollback decision was not preserved'
-                Assert-That ($result -eq 1 -and $state.pending -and -not $state.hold -and
-                    $state.quarantined.Count -eq $expectedQuarantine -and $script:sim.live -eq $expectedLive) 'Postcheck outage caused incorrect state'
-                $script:sim.healthBroken = $false
-                $recovered = Invoke-Deployment 'Run' ''
-                if ($scenario -eq 'postcheck') {
-                    Assert-That ($recovered -eq 0 -and $script:sim.live -eq 'new') 'Healthy target was not promoted'
-                } else {
-                    Assert-That ($recovered -eq 1 -and $script:sim.live -eq 'old') 'Healthy rollback was not reconciled'
-                }
-            }
-            { $_ -like 'lookup-*' } {
-                Assert-That ($result -eq 1 -and $state.pending -and -not $state.hold -and $state.quarantined.Count -eq 0) 'Transient lookup caused hold or quarantine'
-                $recovered = Invoke-Deployment 'Run' ''
-                if ($scenario -eq 'lookup-record-image-previous') {
-                    Assert-That ($recovered -eq 1 -and $script:sim.live -eq 'old') 'Previous lookup did not recover'
-                } elseif ($scenario -eq 'lookup-rollback-schema') {
-                    Assert-That ($recovered -eq 1 -and $script:sim.live -eq 'old' -and $script:sim.running) 'Rollback lookup did not recover'
-                } else {
-                    Assert-That ($recovered -eq 0 -and $script:sim.live -eq 'new') 'Transient lookup did not recover'
-                }
-            }
-            'previous-running' {
-                Assert-That ($result -eq 1 -and 'v1.1.0' -in $state.quarantined) 'Previous app was not retained'
-                $events = Get-Content (Join-Path $script:StateDirectory 'events.jsonl') | ForEach-Object { $_ | ConvertFrom-Json -AsHashtable }
-                Assert-That ($events[-1].reason -eq 'Previous app still running') 'Previous app reason missing'
-            }
-            'adopt-pending' {
-                Assert-That ((Invoke-Deployment 'Adopt' 'v1.0.0' ('a' * 64)) -eq 0) 'Adoption failed'
-                $state = Get-Content -Raw (Join-Path $script:StateDirectory 'state.json') | ConvertFrom-Json -AsHashtable
-                Assert-That ('v1.1.0' -in $state.quarantined -and -not $state.pending) 'Adoption lost pending failure'
-                Assert-That ((Invoke-Deployment 'Run' '') -eq 0 -and $script:sim.live -eq 'old') 'Adoption retried failed version'
-                Assert-That ((Invoke-Deployment 'ClearFailure' 'v1.1.0') -eq 0) 'Clear failure failed'
-                Assert-That ((Invoke-Deployment 'Run' '') -eq 0 -and $script:sim.live -eq 'new') 'Cleared version did not deploy'
-            }
-            { $_ -in @('bad-label', 'bad-image', 'second-mismatch') } {
-                Assert-That ($result -eq 1 -and $state.hold -and $state.pending) 'Structural mismatch did not hold'
-                Assert-That ($script:sim.live -eq $(if ($scenario -eq 'second-mismatch') { 'new' } else { 'old' })) 'Unknown app was replaced'
-            }
-            'missing-app' {
-                Assert-That ($result -eq 1 -and $state.pending -and -not $state.hold) 'Missing app was held before deadline'
-                $state.pendingSince = [DateTimeOffset]::UtcNow.AddMinutes(-11).ToUnixTimeSeconds()
-                Write-State $state
-                Assert-That ((Invoke-Deployment 'Run' '') -eq 1) 'Missing app did not stop'
-                $state = Get-Content -Raw (Join-Path $script:StateDirectory 'state.json') | ConvertFrom-Json -AsHashtable
-                Assert-That ($state.hold -and $state.pending -and -not $script:sim.running) 'Missing app was not held'
-            }
-            'previous-probe' {
-                Assert-That ($result -eq 1 -and $state.pending -and -not $state.hold) 'Previous probe not deferred'
-                $state.pendingSince = [DateTimeOffset]::UtcNow.AddMinutes(-11).ToUnixTimeSeconds()
-                Write-State $state
-                Assert-That ((Invoke-Deployment 'Run' '') -eq 1) 'Previous probe timeout did not stop'
-                $state = Get-Content -Raw (Join-Path $script:StateDirectory 'state.json') | ConvertFrom-Json -AsHashtable
-                Assert-That $state.hold 'Previous probe timeout did not hold'
-            }
-            'pending-probe' {
-                Assert-That ($result -eq 1 -and $state.pending -and -not $state.hold -and $script:sim.live -eq 'new') 'Candidate rolled back before timeout'
-                $path = Join-Path $script:StateDirectory 'state.json'
-                $state.pendingSince = [DateTimeOffset]::UtcNow.AddMinutes(-11).ToUnixTimeSeconds()
-                Write-State $state
-                $result = Invoke-Deployment 'Run' ''
-                $state = Get-Content -Raw $path | ConvertFrom-Json -AsHashtable
-                Assert-That ($result -eq 1 -and $script:sim.live -eq 'old' -and 'v1.1.0' -in $state.quarantined -and -not $state.hold) 'Failed candidate probe was not rolled back'
-                $events = Get-Content (Join-Path $script:StateDirectory 'events.jsonl') | ForEach-Object { $_ | ConvertFrom-Json -AsHashtable }
-                Assert-That ($events[-1].reason -eq 'Proxied API unavailable') 'Failed probe reason missing'
-            }
-            'starting' {
-                Assert-That ($result -eq 1 -and $state.pending -and -not $state.hold -and $script:sim.live -eq 'new') 'Starting app was replaced'
-                $script:sim.starting = $false
-                Assert-That ((Invoke-Deployment 'Run' '') -eq 0 -and $script:sim.live -eq 'new') 'Starting app did not recover'
-            }
-            'baseline-checksum' {
-                Assert-That ($result -eq 1 -and $script:sim.live -eq 'old' -and $script:sim.running -and -not $state.pending) 'Changed baseline checksum was not blocked'
-                $script:new.migrations[0].checksum = 123
-            }
-            'drift' { Assert-That ($result -eq 1 -and $script:sim.live -eq 'old' -and $script:sim.running -and -not $state.pending) 'Schema drift was not blocked' }
-            'rollback-drift' { Assert-That ($result -eq 1 -and $state.hold -and $script:sim.live -eq 'new') 'Schema drift rollback was not blocked' }
-            'hold' { Assert-That ($result -eq 1 -and $state.hold -and $state.pending) 'Failed rollback did not hold'
-                $events = Get-Content (Join-Path $script:StateDirectory 'events.jsonl') | ForEach-Object { $_ | ConvertFrom-Json -AsHashtable }
-                Assert-That ($events[-1].reason -eq 'Original: App verification timed out; rollback: App replacement failed') 'Failure reasons missing'
-                Assert-That ('v1.1.0' -in $state.quarantined) 'Failed rollback did not quarantine'
-                $script:sim.live = 'old'; $script:sim.running = $true; $script:sim.healthBroken = $false; $script:sim.rollbackBroken = $false
-                Assert-That ((Invoke-Deployment 'Adopt' 'v1.0.0' ('a' * 64)) -eq 0) 'Held adoption failed'
-                Assert-That ((Invoke-Deployment 'Run' '') -eq 0 -and $script:sim.live -eq 'old') 'Held adoption retried failed version'
-            }
-            'migration' { Assert-That ($result -eq 1 -and $state.current.version -eq '1.0.0' -and $script:sim.running -and -not $state.pending) 'Migration did not hold replacement' }
-            'interrupted' { Assert-That ($result -eq 1 -and $script:sim.running -and $script:sim.live -eq 'old' -and 'v1.1.0' -in $state.quarantined) 'Interrupted recovery failed' }
+            { $_ -in @('old-runner', 'edited', 'inserted') } { Assert-That ($result -eq 1 -and $script:sim.running -and $script:sim.live -eq 'old' -and $script:sim.migrations -eq 0) 'Unsafe candidate stopped current app' }
+            'active' { Assert-That ($result -eq 1 -and $script:sim.running -and $script:sim.migrations -eq 0) 'Active migration was ignored' }
         }
     }
 } finally { Remove-Item -LiteralPath $temp -Recurse -Force }

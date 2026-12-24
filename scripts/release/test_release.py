@@ -57,6 +57,29 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "symlinks"):
                 release.migrations(directory)
 
+    def test_only_unchanged_or_appended_migrations_are_automatic(self):
+        first = {"version": "1", "checksum": 1}
+        second = {"version": "2", "checksum": 2}
+        third = {"version": "3", "checksum": 3}
+        previous = {"migrations": [first, third]}
+        self.assertEqual(release.deployment_mode(previous, [first, third]), "AUTO")
+        self.assertEqual(release.deployment_mode(previous, [first, third, {"version": "4", "checksum": 4}]), "AUTO")
+        for current in ([first], [first, second, third], [first, {"version": "3", "checksum": 4}]):
+            with self.subTest(current=current):
+                self.assertEqual(release.deployment_mode(previous, current), "MAINTENANCE")
+        self.assertEqual(release.deployment_mode(None, [first]), "MAINTENANCE")
+
+    def test_manifest_accepts_previous_and_current_deployer_versions(self):
+        data = dict(schemaVersion=1, version="1.2.3", image=release.IMAGE, commit="a" * 40,
+                    digest="sha256:" + "b" * 64, minimumDeployerVersion="1.0.0",
+                    deploymentMode="AUTO", migrations=[{"version": "1", "checksum": 1}])
+        release.check_manifest(data, "v1.2.3")
+        data["minimumDeployerVersion"] = "2.0.0"
+        release.check_manifest(data, "v1.2.3")
+        data["minimumDeployerVersion"] = "3.0.0"
+        with self.assertRaises(ValueError):
+            release.check_manifest(data, "v1.2.3")
+
     def test_manifest_rejects_wrong_identity(self):
         data = dict(schemaVersion=1, version="1.2.3", image=release.IMAGE, commit="a" * 40,
                     digest="sha256:" + "b" * 64, minimumDeployerVersion="1.0.0",

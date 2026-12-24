@@ -49,3 +49,6 @@ jobs:
           mapfile -t jars < <(find build/libs -maxdepth 1 -type f -name '*.jar' ! -name '*plain.jar')
           test "${#jars[@]}" -eq 1
           python3 -B scripts/release/verify_jar.py "${jars[0]}"
+          context="$(mktemp -d)"
+          trap 'rm -rf "$context"' EXIT
+          bash scripts/release/build-migrate.sh "${jars[0]}" "$context"

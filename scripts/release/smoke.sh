@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 릴리스할 앱 이미지를 임시 MySQL·Redis·MinIO와 함께 실행한다.
-# 앱의 준비·상태 응답이 정상인지 확인하고 임시 자원을 정리한다.
+# 릴리스 이미지의 Flyway 실행기와 앱을 임시 MySQL·Redis·MinIO에서 검증한다.
+# 앱의 준비·상태 응답을 확인하고 임시 자원을 정리한다.
 
 set -euo pipefail
 image="${1:?Pass the image to test}"
@@ -57,9 +57,34 @@ done
 "$ready" || { echo "Fixture services did not become ready" >&2; exit 1; }
 docker exec "$prefix-minio" mc --config-dir /tmp/mc alias set fixture http://127.0.0.1:9000 fixtureuser fixturepass >/dev/null
 docker exec "$prefix-minio" mc --config-dir /tmp/mc mb fixture/piku >/dev/null
+# 같은 이미지의 일회성 실행기로 SQL을 적용하고 재실행도 확인한다.
+migrate() {
+  docker run --rm --pull never --network "$prefix" --entrypoint /app/migrate \
+    -e PROD_DB_URL='jdbc:mysql://db:3306/piku_prod' -e PROD_DB_USERNAME=root \
+    -e "PROD_DB_PASSWORD=$1" "$image"
+}
+migrate fixturepass
+migrate fixturepass
+
+if migrate wrong-fixture-password; then
+  echo "Flyway accepted an invalid connection" >&2
+  exit 1
+else
+  status=$?
+  test "$status" -eq 42
+fi
+if docker run --rm --pull never --network "$prefix" --entrypoint /app/migrate "$image"; then
+  echo "Flyway accepted missing input" >&2
+  exit 1
+else
+  status=$?
+  test "$status" -eq 2
+fi
+
 app_id="$(docker run -d --name "$prefix-app" --network "$prefix" \
   -v "$temp/firebase.json:/app/firebase-credentials.json:ro" \
   -e PROFILE=prod -e PROD_DB_URL='jdbc:mysql://db:3306/piku_prod' \
+  -e SPRING_FLYWAY_ENABLED=false \
   -e PROD_DB_USERNAME=root -e PROD_DB_PASSWORD=fixturepass \
   -e REDIS_URL=redis://redis:6379 -e SERVER_TO_S3_URL=http://minio:9000 \
   -e CLIENT_TO_S3_URL=http://localhost:9000 -e STORAGE_ACCESS_KEY=fixtureuser \

@@ -5,7 +5,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $script:Repository = 'PikUme/piku-back'
 $script:ImageName = 'ghcr.io/pikume/piku-back'
-$script:DeployerVersion = [version]'1.0.0'
+$script:DeployerVersion = [version]'2.0.0'
 $script:AppKeys = @('PROD_DB_USERNAME', 'PROD_DB_PASSWORD', 'STORAGE_ACCESS_KEY', 'STORAGE_SECRET_KEY',
     'JWT_KEY', 'ADMIN_OTP_ENCRYPTION_KEY', 'DISCORD_WEBHOOK_URL', 'OUTBOUNDEMAIL_APIKEY')
 $script:AppRuntimeValues = $null
@@ -27,7 +27,9 @@ function Get-FailureReason {
         'Release does not descend from deployed commit', 'Configuration changed', 'Schema fingerprint changed', 'Schema fingerprint unavailable',
         'App health status is not UP', 'App health status missing', 'Previous app verification timed out', 'App health unavailable',
         'Database query unavailable', 'App replacement failed', 'Image unavailable',
-        'App runtime unavailable', 'Firebase path missing', 'App database read failed', 'Compose operation denied')
+        'App runtime unavailable', 'Firebase path missing', 'App database read failed', 'Compose operation denied',
+        'Migration runner unavailable', 'Migration already running', 'Migration result unknown', 'Invalid migration sequence',
+        'Previous app container changed', 'Previous app restart failed')
     if ($message -eq 'App verification timed out' -and $ErrorRecord.Exception.Data.Contains('LastReason')) {
         $last = $ErrorRecord.Exception.Data['LastReason']
         if ($last -in $allowed -or $last -eq 'Operation failed') { return "$message ($last)" }
@@ -471,18 +473,6 @@ function Set-App {
     catch { throw 'App replacement failed' }
 }
 
-function Assert-ReplacementTarget {
-    param($Previous, $Target, [string]$PreviousHash)
-    if ((Get-AppConfigHash (Get-ImageReference $Previous)) -cne $PreviousHash) { throw 'Recorded configuration changed' }
-    $app = Get-ServiceContainer 'app' -IncludeStopped
-    $previousId = Assert-Image $Previous
-    $targetId = Assert-Image $Target
-    $targetHash = Get-AppConfigHash (Get-ImageReference $Target)
-    $hash = $app.Config.Labels['com.docker.compose.config-hash']
-    if (($app.Image -cne $previousId -or $hash -cne $PreviousHash) -and
-        ($app.Image -cne $targetId -or $hash -cne $targetHash)) { throw 'Unknown app configuration' }
-}
-
 function Get-LatestTag {
     param([string]$Current, [string[]]$Quarantined)
     $pages = (Invoke-Tool gh @('api', '--paginate', '--slurp', "repos/$script:Repository/releases?per_page=100")) | ConvertFrom-Json -AsHashtable -NoEnumerate
@@ -511,30 +501,67 @@ function Assert-InfraIdentity {
     if ((Get-InfraIdentity) -cne $Expected) { throw 'Infrastructure containers changed' }
 }
 
-function Wait-PendingReady {
-    $until = [DateTime]::UtcNow.AddSeconds(60)
-    do {
-        $app = Get-ServiceContainer 'app' -IncludeStopped
-        if (-not $app.State.Running) { return 'stopped' }
-        if (-not $app.State.ContainsKey('Health') -or -not $app.State.Health -or -not $app.State.Health.ContainsKey('Status')) {
-            throw 'App health status missing'
-        }
-        $status = $app.State.Health.Status
-        if ($status -ne 'starting') { return $status }
-        if ([DateTime]::UtcNow -ge $until) { return 'starting' }
-        Start-Sleep -Seconds 5
-    } while ($true)
+function Compare-MigrationVersion {
+    param([string]$Left, [string]$Right)
+    if ($Left -notmatch '^[0-9]+(\.[0-9]+)*$' -or $Right -notmatch '^[0-9]+(\.[0-9]+)*$') { throw 'Invalid migration sequence' }
+    $a = $Left.Split('.')
+    $b = $Right.Split('.')
+    for ($i = 0; $i -lt [Math]::Max($a.Count, $b.Count); $i++) {
+        $x = if ($i -lt $a.Count) { [Numerics.BigInteger]::Parse($a[$i]) } else { [Numerics.BigInteger]::Zero }
+        $y = if ($i -lt $b.Count) { [Numerics.BigInteger]::Parse($b[$i]) } else { [Numerics.BigInteger]::Zero }
+        $comparison = $x.CompareTo($y)
+        if ($comparison -ne 0) { return $comparison }
+    }
+    return 0
 }
 
-function Assert-SameMigrations {
+function Test-MigrationExtension {
     param($Previous, $Target)
-    $checksums = @{}
-    foreach ($migration in $Previous.migrations) { $checksums[[string]$migration.version] = $migration.checksum }
-    if ($checksums.Count -ne $Target.migrations.Count) { throw 'Migration changes require maintenance' }
-    foreach ($migration in $Target.migrations) {
-        $version = [string]$migration.version
-        if (-not $checksums.ContainsKey($version) -or $checksums[$version] -ne $migration.checksum) {
-            throw 'Migration changes require maintenance'
+    $old = @($Previous.migrations)
+    $new = @($Target.migrations)
+    if ($old.Count -eq 0 -or $new.Count -lt $old.Count) { throw 'Invalid migration sequence' }
+    for ($i = 0; $i -lt $new.Count; $i++) {
+        if ($i -gt 0 -and (Compare-MigrationVersion $new[$i - 1].version $new[$i].version) -ge 0) { throw 'Invalid migration sequence' }
+        if ($i -lt $old.Count -and ($old[$i].version -cne $new[$i].version -or $old[$i].checksum -ne $new[$i].checksum)) {
+            throw 'Invalid migration sequence'
         }
     }
+    return ($new.Count -gt $old.Count)
+}
+
+function Assert-MigrationRunner {
+    param($Manifest)
+    if ([version]$Manifest.minimumDeployerVersion -lt [version]'2.0.0') { throw 'Migration runner unavailable' }
+    $reference = Get-ImageReference $Manifest
+    try { $null = Invoke-Tool docker @('run', '--rm', '--pull', 'never', '--network', 'none', '--entrypoint', '/bin/sh', $reference, '-c', 'test -x /app/migrate') }
+    catch { throw 'Migration runner unavailable' }
+}
+
+function Assert-NoMigrationRunning {
+    $ids = Invoke-Tool docker @('ps', '-a', '--filter', 'name=^/pikume-prod-migrate$', '--format', '{{.ID}}')
+    if (-not [string]::IsNullOrWhiteSpace($ids)) { throw 'Migration already running' }
+}
+
+function Invoke-FlywayMigration {
+    param($Manifest)
+    Assert-NoMigrationRunning
+    if ($null -eq $script:AppRuntimeValues) { throw 'App runtime unavailable' }
+    $reference = Get-ImageReference $Manifest
+    $PSNativeCommandUseErrorActionPreference = $false
+    & docker run --rm --name pikume-prod-migrate --pull never --network pikume-prod_default `
+        -e PROD_DB_USERNAME -e PROD_DB_PASSWORD -e 'PROD_DB_URL=jdbc:mysql://prod-db:3306/piku_prod' `
+        --entrypoint /app/migrate $reference *> $null
+    return $LASTEXITCODE
+}
+
+function Start-PreviousApp {
+    param($Manifest, [string]$ContainerId, [string]$ConfigHash)
+    if ($ContainerId -notmatch '^[a-f0-9]{64}$') { throw 'Previous app container changed' }
+    $app = Get-ServiceContainer 'app' -IncludeStopped
+    $imageId = Assert-Image $Manifest
+    if ($app.Id -cne $ContainerId -or $app.Image -cne $imageId -or
+        $app.Config.Labels['com.docker.compose.config-hash'] -cne $ConfigHash -or $app.State.Running) {
+        throw 'Previous app container changed'
+    }
+    try { $null = Invoke-Tool docker @('start', $ContainerId) } catch { throw 'Previous app restart failed' }
 }
