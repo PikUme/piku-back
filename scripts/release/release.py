@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""정식 버전 태그와 이전 발행 이력을 확인한다.
+"""수동 발행 버전과 커밋 이력을 확인한다.
 검증한 커밋과 이미지 정보를 deployment.json으로 기록한다."""
 
 import argparse
@@ -52,16 +52,19 @@ def check_manifest(data, tag):
                 "Unexpected release manifest fields")
 
 
-def history(tag, commit):
+def history(tag, commit, *, new=False):
     current = version(tag)
     require(SHA.fullmatch(commit), "Invalid commit")
-    require(run("git", "rev-parse", f"refs/tags/{tag}^{{commit}}") == commit, "Tag changed")
     refs = run("git", "ls-remote", "origin", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}")
     remote = dict(line.split()[::-1] for line in refs.splitlines())
-    require(remote.get(f"refs/tags/{tag}^{{}}", remote.get(f"refs/tags/{tag}")) == commit, "Remote tag changed")
-    require(ancestor(commit, "origin/dev"), "Tag is outside dev history")
+    if new:
+        require(not remote, "Tag already exists")
+    else:
+        require(run("git", "rev-parse", f"refs/tags/{tag}^{{commit}}") == commit, "Tag changed")
+        require(remote.get(f"refs/tags/{tag}^{{}}", remote.get(f"refs/tags/{tag}")) == commit, "Remote tag changed")
+    require(ancestor(commit, "origin/dev"), "Commit is outside dev history")
     introduction = run("git", "log", "--format=%H", "--diff-filter=A", "--", "scripts/release/release.py").splitlines()
-    require(len(introduction) == 1 and ancestor(introduction[0], commit), "Tag predates release pipeline")
+    require(len(introduction) == 1 and ancestor(introduction[0], commit), "Commit predates release pipeline")
     releases = json.loads(run("gh", "api", "--paginate", "--slurp", "repos/{owner}/{repo}/releases"))
     require(not any(r["tag_name"] == tag for page in releases for r in page), "Release or draft already exists")
     stable = [r for page in releases for r in page
@@ -84,14 +87,14 @@ def history(tag, commit):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["check", "manifest"])
+    parser.add_argument("command", choices=["check-new", "check", "manifest"])
     parser.add_argument("--tag", required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--digest")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    history(args.tag, args.commit)
-    if args.command == "check":
+    history(args.tag, args.commit, new=args.command == "check-new")
+    if args.command in ("check-new", "check"):
         return
     require(args.digest and DIGEST.fullmatch(args.digest), "Invalid image digest")
     require(args.output is not None, "Output required")

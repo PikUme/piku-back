@@ -7,7 +7,7 @@
 
 ## 릴리스
 
-- [release.py](release/release.py) — 태그·커밋 이력을 확인하고 deployment.json을 생성한다.
+- [release.py](release/release.py) — 수동 발행 버전과 태그·커밋 이력을 확인하고 deployment.json을 생성한다.
 - [verify_jar.py](release/verify_jar.py) — 실행 JAR에서 인증 파일 이름을 탐지한다.
 - [smoke.sh](release/smoke.sh) — 앱의 Flyway 초기 적용과 재시작 시 상태를 검사한다.
 
