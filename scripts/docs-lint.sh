@@ -66,11 +66,9 @@ grep -q "indexes/incident-retrospectives-index.md" docs/README.md || fail "docs/
 grep -q "indexes/domain-models-index.md" docs/README.md || fail "docs/README.md missing domain-models index link"
 grep -q "indexes/references-index.md" docs/README.md || fail "docs/README.md missing references index link"
 
-grep -q "RFC 9457" docs/standards/api-error-responses.md || fail "api-error-responses.md missing RFC 9457"
-grep -q "class ProblemDetailFactory" docs/standards/api-error-responses.md || fail "api-error-responses.md missing canonical ProblemDetailFactory"
-grep -q "ProblemDetail validation" docs/standards/api-error-responses.md || fail "api-error-responses.md missing validation Problem Details factory method"
-
-SOURCE_CODE_BLOCK_EXCEPTION="docs/standards/api-error-responses.md"
+for term in "RFC 9457" ProblemDetailFactory ValidationProblemDetail fieldErrors; do
+  grep -Fq "$term" docs/standards/api-error-responses.md || fail "api-error-responses.md missing $term"
+done
 
 while IFS= read -r file; do
   if grep -Eiq '\[[^]]+\]\([^)]*\.md([#][^)]*)?\)' "$file"; then
@@ -81,8 +79,7 @@ while IFS= read -r file; do
     fail "source file reference in official document: $file"
   fi
 
-  if [[ "$file" != "$SOURCE_CODE_BLOCK_EXCEPTION" ]] &&
-      grep -Eiq '^```(java|kotlin|groovy|scala|python|javascript|typescript|jsx|tsx|go|rust|c|cpp|csharp|php|ruby|swift)([[:space:]]*)$' "$file"; then
+  if grep -Eiq '^[[:space:]]*(`{3,}|~{3,})[[:space:]]*(java|kotlin|groovy|scala|python|javascript|typescript|jsx|tsx|go|rust|c|cpp|csharp|php|ruby|swift)([[:space:]]|$)' "$file"; then
     fail "source code block in official document: $file"
   fi
 done < <(find docs/architecture docs/standards docs/product-specs docs/handoffs docs/runbooks docs/incident-retrospectives docs/domain-models docs/references docs/archive -type f -name '*.md' | sort)
