@@ -43,15 +43,6 @@ public class SignupRequest {
 	@Schema(implementation = AgreementsSchema.class, requiredMode = Schema.RequiredMode.REQUIRED)
 	private JsonNode agreements;
 
-	public SignupRequest(String email, String password, String nickname, Long fixedCharacterId,
-			String emailVerificationToken) {
-		this.email = email;
-		this.password = password;
-		this.nickname = nickname;
-		this.fixedCharacterId = fixedCharacterId;
-		this.emailVerificationToken = emailVerificationToken;
-	}
-
 	public boolean termsAccepted() {
 		return strictBoolean("terms");
 	}
