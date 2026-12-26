@@ -3,7 +3,7 @@
 - Status: Active
 - Audience: Engineers
 - Source of Truth: Yes
-- Last Reviewed: 2026-11-14
+- Last Reviewed: 2026-12-26
 
 ## 목적
 
@@ -112,15 +112,29 @@ dev JVM 실행에는 Firebase 자격 증명 파일이 필요하지 않습니다.
    ```
 
 5. `POST /api/auth/signup/nickname-reservations`에 `email`, `emailVerificationToken`, `nickname`을 보내 닉네임 예약.
-6. 같은 이메일 주소, 인증 토큰, 예약한 닉네임으로 회원가입 요청. 로컬 테스트 비밀번호와 1단계에서 확인한 고정 캐릭터 ID 포함.
+6. 같은 이메일 주소와 인증 토큰, 예약한 닉네임, 로컬 테스트 비밀번호로 회원가입을 요청합니다. 예시의 `fixedCharacterId` 값 `1`은 1단계에서 확인한 숫자 ID로 바꿉니다. 이용약관(`agreements.terms`)과 개인정보 처리방침(`agreements.privacy`) 동의값은 모두 JSON 불리언 `true`로 보냅니다.
+
+   **선택 사항** — 동의 누락을 검증하려면 먼저 아래 요청에서 동의 항목을 비워 `"agreements": {}`로 보냅니다. HTTP `400` 응답의 `fieldErrors`에 `agreements.terms`와 `agreements.privacy`가 모두 표시되는지 확인합니다. 토큰이 만료되기 전에 같은 인증 토큰으로 아래 예제처럼 두 동의값을 보내 다시 시도합니다.
 
    ```bash
    curl -i -X POST http://localhost:8080/api/auth/signup \
      -H 'Content-Type: application/json' \
-     -d '{"email":"signup-check@<allowed-domain>","password":"<local-test-password>","nickname":"<unique-test-nickname>","fixedCharacterId":<fixed-character-id>,"emailVerificationToken":"<verification-token>"}'
+     -d '{
+       "email": "signup-check@<allowed-domain>",
+       "password": "<local-test-password>",
+       "nickname": "<unique-test-nickname>",
+       "fixedCharacterId": 1,
+       "emailVerificationToken": "<verification-token>",
+       "agreements": {
+         "terms": true,
+         "privacy": true
+       }
+     }'
    ```
 
-회원가입 성공 응답은 HTTP `201`입니다. 인증 코드는 5분 후 만료되고 회원가입 토큰은 10분 후 만료됩니다. 메일은 시간당 5회까지 발송할 수 있으며 재발송 대기 시간은 1분입니다. 코드를 5회 잘못 입력하면 해당 코드는 사용할 수 없습니다. 가입에 성공하면 로컬 개발 데이터베이스에 사용자가 추가됩니다. 인증 코드와 토큰, 비밀번호, 테스트 계정은 커밋이나 보고서에 포함하지 않습니다.
+7. HTTP `201` 응답과 `{"message":"회원가입 성공"}`을 확인합니다. 가입에 성공하면 로컬 개발 데이터베이스에 사용자와 두 약관의 동의 이력이 함께 저장됩니다.
+
+인증 코드는 5분 후 만료되고 회원가입 토큰은 10분 후 만료됩니다. 메일은 시간당 5회까지 발송할 수 있으며 재발송 대기 시간은 1분입니다. 코드를 5회 잘못 입력하면 해당 코드는 사용할 수 없습니다. 인증 코드와 토큰, 비밀번호, 테스트 계정은 커밋이나 보고서에 포함하지 않습니다.
 
 ## 종료 및 정리
 
