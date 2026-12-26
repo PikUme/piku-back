@@ -43,18 +43,9 @@ run_compose() {
       case "${1:-}" in
         ps | logs)
           # 조회 전용 보간값은 Compose 자식 프로세스에만 전달한다.
-          MYSQL_ROOT_PASSWORD=unused-compose-readonly \
-            MINIO_ROOT_USER=unused-compose-readonly \
+          MINIO_ROOT_USER=unused-compose-readonly \
             MINIO_ROOT_PASSWORD=unused-compose-readonly \
-            PROD_DB_USERNAME=unused-compose-readonly \
-            PROD_DB_PASSWORD=unused-compose-readonly \
-            STORAGE_ACCESS_KEY=unused-compose-readonly \
-            STORAGE_SECRET_KEY=unused-compose-readonly \
-            JWT_KEY=unused-compose-readonly \
-            ADMIN_OTP_ENCRYPTION_KEY=unused-compose-readonly \
-            DISCORD_WEBHOOK_URL=unused-compose-readonly \
-            OUTBOUNDEMAIL_APIKEY=unused-compose-readonly \
-            FIREBASE_CREDENTIALS_PATH=/unused-compose-readonly/firebase.json \
+            GOOGLE_APPLICATION_CREDENTIALS=unused-compose-readonly/firebase.json \
             APP_IMAGE="${APP_IMAGE:-example.invalid/piku-back@sha256:0000000000000000000000000000000000000000000000000000000000000000}" \
             docker compose --env-file scripts/windows/compose-variables.txt \
               -f docker-compose.prod.yml "$@"

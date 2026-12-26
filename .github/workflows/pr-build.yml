@@ -1,3 +1,4 @@
+# PR의 테스트와 빌드 검사를 실행한다.
 name: Build on PR
 
 on:
@@ -37,15 +38,5 @@ jobs:
       - name: Test Windows deployment logic
         run: pwsh -NoProfile -NonInteractive -File scripts/windows/tests/Deploy.Tests.ps1
 
-      - name: Test MySQL character id migration
-        run: ./gradlew mysqlMigrationTest
-
-      - name: Build with Gradle
-        run: ./gradlew clean build -x test
-
-      - name: Verify executable JAR contents
-        run: |
-          set -euo pipefail
-          mapfile -t jars < <(find build/libs -maxdepth 1 -type f -name '*.jar' ! -name '*plain.jar')
-          test "${#jars[@]}" -eq 1
-          python3 -B scripts/release/verify_jar.py "${jars[0]}"
+      - name: Build and test with Gradle
+        run: ./gradlew clean build mysqlMigrationTest

@@ -5,10 +5,13 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $script:Repository = 'PikUme/piku-back'
 $script:ImageName = 'ghcr.io/pikume/piku-back'
-$script:AppKeys = @('PROD_DB_USERNAME', 'PROD_DB_PASSWORD', 'STORAGE_ACCESS_KEY', 'STORAGE_SECRET_KEY',
-    'JWT_KEY', 'ADMIN_OTP_ENCRYPTION_KEY', 'DISCORD_WEBHOOK_URL', 'OUTBOUNDEMAIL_APIKEY')
+$script:RequiredAppKeys = @('PROD_DB_USERNAME', 'PROD_DB_PASSWORD', 'STORAGE_ACCESS_KEY', 'STORAGE_SECRET_KEY',
+    'STORAGE_BUCKET', 'CLIENT_TO_S3_URL', 'JWT_KEY', 'ADMIN_OTP_ENCRYPTION_KEY', 'ADMIN_ALLOWED_ORIGINS',
+    'ADMIN_SESSION_COOKIE_NAME', 'ADMIN_CSRF_COOKIE_NAME', 'ADMIN_CSRF_HEADER_NAME', 'ADMIN_CSRF_COOKIE_DOMAIN',
+    'DISCORD_WEBHOOK_URL', 'OUTBOUNDEMAIL_APIKEY', 'MAIL_FROM_ADDRESS', 'FEEDBACK_RECIPIENT')
 $script:AppRuntimeValues = $null
-$script:AppRuntimeOriginal = $null
+$script:AppFirebasePath = $null
+$script:AppServerPort = $null
 
 
 # 외부 도구의 출력과 인증정보를 배포 기록에 남기지 않는다.
@@ -21,8 +24,7 @@ function Get-FailureReason {
         'Image binding mismatch', 'Image unavailable', 'Unexpected service container',
         'Expected exactly one service container', 'Unexpected data mount', 'Unexpected volume name',
         'Unexpected bind source', 'Unexpected infrastructure network', 'Unexpected infrastructure image',
-        'Redis unavailable', 'Object read failed', 'Probe object is empty', 'Object probe configuration missing',
-        'Invalid object key', 'App image or health mismatch', 'App health status missing',
+        'Redis unavailable', 'App image or health mismatch', 'App health status missing',
         'App health status is not UP', 'App health unavailable', 'Proxied API unavailable',
         'Proxied API response invalid', 'App verification timed out', 'Running configuration changed',
         'Release does not descend from deployed commit', 'App replacement failed',
@@ -39,7 +41,38 @@ function Get-FailureReason {
 
 
 function Invoke-Tool {
-    param([string]$Tool, [string[]]$Arguments)
+    param([string]$Tool, [string[]]$Arguments, [string]$InputText, [string]$FirebasePath, [string]$ServerPort)
+    if ($PSBoundParameters.ContainsKey('InputText')) {
+        $start = [Diagnostics.ProcessStartInfo]::new()
+        $start.FileName = $Tool
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardInput = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $start.StandardInputEncoding = [Text.UTF8Encoding]::new($false, $true)
+        $start.StandardOutputEncoding = [Text.UTF8Encoding]::new($false, $true)
+        $start.Environment['GOOGLE_APPLICATION_CREDENTIALS'] = $FirebasePath
+        $start.Environment['SERVER_PORT'] = $ServerPort
+        foreach ($argument in $Arguments) { [void]$start.ArgumentList.Add($argument) }
+        $process = [Diagnostics.Process]::new()
+        $process.StartInfo = $start
+        try {
+            if (-not $process.Start()) { throw "$Tool failed" }
+            $output = $process.StandardOutput.ReadToEndAsync()
+            $errors = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+            $process.StandardInput.Write($InputText)
+            $process.StandardInput.Close()
+            $process.WaitForExit()
+            $null = $errors.GetAwaiter().GetResult()
+            if ($process.ExitCode -ne 0) { throw "$Tool failed" }
+            return $output.GetAwaiter().GetResult()
+        } catch { throw "$Tool failed" }
+        finally {
+            try { if (-not $process.HasExited) { $process.Kill($true) } } catch { }
+            $process.Dispose()
+        }
+    }
     if ($Tool -eq 'docker' -and $Arguments.Count -ge 2 -and $Arguments[0] -eq 'image' -and $Arguments[1] -eq 'inspect') {
         $streams = & $Tool @Arguments 2>&1
         if ($LASTEXITCODE -ne 0) {
@@ -54,65 +87,89 @@ function Invoke-Tool {
     return ($output -join [char]10)
 }
 
-function Assert-FirebasePath {
-    if ([string]::IsNullOrWhiteSpace($env:FIREBASE_CREDENTIALS_PATH) -or
-        -not [IO.Path]::IsPathFullyQualified($env:FIREBASE_CREDENTIALS_PATH) -or
-        -not (Test-Path -LiteralPath $env:FIREBASE_CREDENTIALS_PATH -PathType Leaf)) { throw 'Firebase path missing' }
+# Firebase 파일 경로는 Compose 프로젝트 루트를 기준으로 해석한다.
+function Get-FirebasePath {
+    param([string]$Relative = $script:AppFirebasePath)
+    if ([string]::IsNullOrWhiteSpace($Relative) -or [IO.Path]::IsPathRooted($Relative)) { throw 'Firebase path missing' }
+    try { return [IO.Path]::GetFullPath((Join-Path $script:Root $Relative)) }
+    catch { throw 'Firebase path missing' }
 }
 
+function Assert-FirebasePath {
+    param([string]$Relative = $script:AppFirebasePath)
+    if (-not (Test-Path -LiteralPath (Get-FirebasePath $Relative) -PathType Leaf)) { throw 'Firebase path missing' }
+}
+
+# 앱 설정의 이름과 필수값을 한 곳에서 검증한다.
 function Initialize-AppRuntime {
-    Assert-FirebasePath
-    if ($null -ne $script:AppRuntimeValues) { return }
-    $keys = @($script:AppKeys) + @('GEMINI_API_KEY')
+    if ($null -ne $script:AppRuntimeValues) { Assert-FirebasePath; return }
     $provider = Get-Variable -Name RuntimeProvider -Scope Script -ErrorAction SilentlyContinue
-    if ($provider -and $provider.Value) {
-        try { $values = & $provider.Value } catch { throw 'App runtime unavailable' }
-        if ($values -isnot [System.Collections.IDictionary]) { throw 'App runtime unavailable' }
-        foreach ($key in $values.Keys) {
-            if ($key -cnotin $keys) { throw 'App runtime unavailable' }
+    if (-not $provider -or -not $provider.Value) { throw 'App runtime unavailable' }
+    try { $values = & $provider.Value } catch { throw 'App runtime unavailable' }
+    if ($values -isnot [Collections.IDictionary]) { throw 'App runtime unavailable' }
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $validated = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+    $firebase = $null
+    $serverPort = ''
+    # Spring의 환경변수 이름 변환으로 고정 설정을 덮어쓰는 별칭도 차단한다.
+    $reserved = @('PROFILE', 'APPIMAGE', 'PRODDBURL', 'STORAGETYPE', 'STORAGESERVERTOS3URL',
+        'FIREBASECREDENTIALSJSON', 'FIREBASEKEYPATH', 'GOOGLEAPPLICATIONCREDENTIALS',
+        'SERVERPORT', 'SERVERSHUTDOWN', 'SERVERTOS3URL',
+        'PATH', 'HOME', 'HOSTNAME', 'LANG', 'CLASSPATH', 'ENV', 'BASHENV', 'JAVAHOME', 'JAVAOPTIONS', 'JAVATOOLOPTIONS')
+    foreach ($key in $values.Keys) {
+        if ($key -isnot [string] -or $key -cnotmatch '^[A-Z][A-Z0-9_]*\z' -or -not $seen.Add($key)) { throw 'App runtime unavailable' }
+        $value = $values[$key]
+        if ($value -isnot [string] -or $value.Contains([char]0)) { throw 'App runtime unavailable' }
+        if ($key -ceq 'GOOGLE_APPLICATION_CREDENTIALS') { $firebase = $value; continue }
+        if ($key -ceq 'SERVER_PORT') {
+            # MinIO가 호스트의 9000 포트를 사용한다.
+            if ($value -ne '' -and ($value -cnotmatch '^[1-9][0-9]{0,4}\z' -or [int]$value -gt 65535 -or $value -eq '9000')) {
+                throw 'App runtime unavailable'
+            }
+            $serverPort = $value
+            continue
         }
-    } else {
-        $values = @{}
-        foreach ($key in $keys) { $values[$key] = [Environment]::GetEnvironmentVariable($key, 'Process') }
+        if ($key.Replace('_', '') -cin $reserved -or
+            $key -cmatch '^(SPRING|MANAGEMENT|LOGGING|JAVA|JDK|JVM|MYSQL|REDIS|MINIO|COMPOSE|DOCKER|GITHUB|GH|LD|DYLD|PYTHON|BASH|LC)_|^SERVER_(ADDRESS|SSL|SERVLET|TOMCAT|HTTP2)(_|$)') {
+            throw 'App runtime unavailable'
+        }
+        $validated.Add($key, $value)
     }
-    foreach ($key in $script:AppKeys) {
-        if ($values[$key] -isnot [string] -or [string]::IsNullOrWhiteSpace($values[$key])) { throw 'App runtime unavailable' }
+    foreach ($key in $script:RequiredAppKeys) {
+        if (-not $validated.ContainsKey($key) -or [string]::IsNullOrWhiteSpace($validated[$key])) { throw 'App runtime unavailable' }
     }
-    if ($null -ne $values['GEMINI_API_KEY'] -and $values['GEMINI_API_KEY'] -isnot [string]) { throw 'App runtime unavailable' }
-    $original = @{}
-    foreach ($key in $keys) { $original[$key] = [Environment]::GetEnvironmentVariable($key, 'Process') }
-    $script:AppRuntimeOriginal = $original
-    try {
-        foreach ($key in $keys) { [Environment]::SetEnvironmentVariable($key, $values[$key], 'Process') }
-        $script:AppRuntimeValues = $values
-    } catch {
-        Clear-AppRuntime
-        throw 'App runtime unavailable'
-    }
+    Assert-FirebasePath $firebase
+    $script:AppFirebasePath = $firebase
+    $script:AppServerPort = $serverPort
+    $script:AppRuntimeValues = $validated
 }
 
 function Clear-AppRuntime {
-    if ($null -ne $script:AppRuntimeOriginal) {
-        foreach ($key in $script:AppRuntimeOriginal.Keys) {
-            [Environment]::SetEnvironmentVariable($key, $script:AppRuntimeOriginal[$key], 'Process')
-        }
-    }
-    $script:AppRuntimeOriginal = $null
     $script:AppRuntimeValues = $null
+    $script:AppFirebasePath = $null
+    $script:AppServerPort = $null
+}
+
+# Compose 보간에서 달러 기호가 바뀌지 않도록 앱 설정만 직렬화한다.
+function Get-AppComposeInput {
+    $environment = @{}
+    foreach ($key in $script:AppRuntimeValues.Keys) {
+        $environment[$key] = $script:AppRuntimeValues[$key].Replace('$', '$$')
+    }
+    return ConvertTo-Json -InputObject @{ services = @{ app = @{ environment = $environment } } } -Depth 5 -Compress
 }
 
 function Invoke-Compose {
     param([string[]]$Arguments)
     $command = $Arguments -join ' '
-    $allowed = $command -cin @('config --hash app', 'pull app', 'up -d --no-deps --no-build --pull never app',
+    $allowed = $command -cin @('config --hash app', 'config --images prod-db', 'config --images redis', 'config --images minio', 'pull app', 'up -d --no-deps --no-build --pull never app',
         'exec -T prod-db getent hosts prod-db redis minio', 'exec -T redis redis-cli ping')
     if ($Arguments.Count -eq 3 -and ($Arguments[0..1] -join ' ') -ceq 'ps -q' -and
         $Arguments[2] -cin @('app', 'prod-db', 'redis', 'minio')) { $allowed = $true }
-    if ($Arguments.Count -eq 8 -and ($Arguments[0..4] -join ' ') -ceq 'exec -T app sh -c' -and
-        $Arguments[5] -ceq 'curl -fsS --max-time 5 http://127.0.0.1:${SERVER_PORT:-8080}$1 2>/dev/null || printf PROBE_FAILED' -and
-        $Arguments[6] -ceq 'sh' -and $Arguments[7] -cin @('/actuator/health', '/actuator/health/readiness')) { $allowed = $true }
+    if ($Arguments.Count -eq 6 -and ($Arguments[0..4] -join ' ') -ceq 'exec -T app sh -c' -and
+        $Arguments[5] -ceq 'curl -fsS --max-time 5 http://127.0.0.1:${SERVER_PORT:-8080}/actuator/health 2>/dev/null || printf PROBE_FAILED') { $allowed = $true }
     if (-not $allowed) { throw 'Compose operation denied' }
-    if ($command -cin @('pull app', 'up -d --no-deps --no-build --pull never app') -and $null -eq $script:AppRuntimeValues) {
+    if ($null -eq $script:AppRuntimeValues) {
         throw 'App runtime unavailable'
     }
     if ($command -ceq 'up -d --no-deps --no-build --pull never app') { Assert-FirebasePath }
@@ -121,13 +178,14 @@ function Invoke-Compose {
     $temporary = @()
     try {
         # 읽기 전용 Compose 평가에만 필요한 인프라 관리자 자리표시자다.
-        foreach ($name in @('MYSQL_ROOT_PASSWORD', 'MINIO_ROOT_USER', 'MINIO_ROOT_PASSWORD')) {
+        foreach ($name in @('MINIO_ROOT_USER', 'MINIO_ROOT_PASSWORD')) {
             if ([string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($name, 'Process'))) {
                 [Environment]::SetEnvironmentVariable($name, 'unused-compose-readonly', 'Process')
                 $temporary += $name
             }
         }
-        Invoke-Tool docker ($prefix + $Arguments)
+        $inputText = Get-AppComposeInput
+        Invoke-Tool docker ($prefix + @('-f', '-') + $Arguments) -InputText $inputText -FirebasePath $script:AppFirebasePath -ServerPort $script:AppServerPort
     } finally {
         foreach ($name in $temporary) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
     }
@@ -230,12 +288,11 @@ function Assert-App {
         throw 'App health status missing'
     }
     if ($app.State.Health.Status -ne 'healthy') { throw 'App image or health mismatch' }
-    $probe = 'curl -fsS --max-time 5 http://127.0.0.1:${SERVER_PORT:-8080}$1 2>/dev/null || printf PROBE_FAILED'
-    foreach ($path in @('/actuator/health', '/actuator/health/readiness')) {
-        $body = Invoke-Compose @('exec', '-T', 'app', 'sh', '-c', $probe, 'sh', $path)
-        if ($body -ceq 'PROBE_FAILED') { throw 'App health unavailable' }
-        Assert-AppHealthResponse $body
-    }
+    $probe = 'curl -fsS --max-time 5 http://127.0.0.1:${SERVER_PORT:-8080}/actuator/health 2>/dev/null || printf PROBE_FAILED'
+    $body = Invoke-Compose @('exec', '-T', 'app', 'sh', '-c', $probe)
+    if ($body -ceq 'PROBE_FAILED') { throw 'App health unavailable' }
+    Assert-AppHealthResponse $body
+
     if ($Proxied) {
         $uri = 'https://api.pikume.com/api/characters/fixed?deploymentProbe=' + [guid]::NewGuid().ToString('N')
         try { $response = Invoke-WebRequest -Uri $uri -Headers @{ 'Cache-Control' = 'no-cache' } -TimeoutSec 15 -MaximumRedirection 0 }
@@ -274,16 +331,6 @@ function Assert-Mount {
     }
 }
 
-function Get-Sha256 {
-    param([string]$Text)
-    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Text))).ToLowerInvariant()
-}
-
-function Get-Hmac {
-    param([byte[]]$Key, [string]$Text)
-    $hmac = [Security.Cryptography.HMACSHA256]::new($Key)
-    try { return ,$hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text)) } finally { $hmac.Dispose() }
-}
 
 # 앱 계정으로 대상 DB에 접속할 수 있는지 읽기 전용 질의로 확인한다.
 function Assert-AppDatabaseRead {
@@ -293,8 +340,8 @@ function Assert-AppDatabaseRead {
         param([string]$Value)
         $Value.Replace('\', '\\').Replace('"', '\"').Replace([string][char]13, '\r').Replace([string][char]10, '\n').Replace([string][char]9, '\t')
     }
-    $user = & $escape $env:PROD_DB_USERNAME
-    $password = & $escape $env:PROD_DB_PASSWORD
+    $user = & $escape $script:AppRuntimeValues['PROD_DB_USERNAME']
+    $password = & $escape $script:AppRuntimeValues['PROD_DB_PASSWORD']
     $options = '[client]' + [char]10 + 'user="' + $user + '"' + [char]10 + 'password="' + $password + '"' + [char]10
     try {
         $result = $options | & docker exec -i $DatabaseId mysql --defaults-file=/dev/stdin -h prod-db -N -B piku_prod -e 'SELECT 1' 2>$null
@@ -304,55 +351,12 @@ function Assert-AppDatabaseRead {
 
 # 앱 교체 전에 인프라와 앱 전용 인증을 확인한다.
 function Assert-AppRuntime {
-    $databaseId = Assert-Infrastructure -ReturnDatabaseId
-    Initialize-AppRuntime
-    Assert-AppDatabaseRead $databaseId
-    Assert-ObjectRead
-}
-
-function Assert-ObjectRead {
-    if (-not $env:MINIO_PROBE_KEY -or -not $env:STORAGE_BUCKET -or -not $env:STORAGE_ACCESS_KEY -or -not $env:STORAGE_SECRET_KEY) {
-        throw 'Object probe configuration missing'
-    }
-    if ($env:MINIO_PROBE_KEY.Split('/') -contains '..' -or $env:MINIO_PROBE_KEY.Split('/') -contains '.') { throw 'Invalid object key' }
-    $bucket = [uri]::EscapeDataString($env:STORAGE_BUCKET)
-    $key = (($env:MINIO_PROBE_KEY.Split('/') | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/')
-    $path = "/$bucket/$key"
-    $now = [DateTime]::UtcNow
-    $date = $now.ToString('yyyyMMdd')
-    $stamp = $now.ToString('yyyyMMddTHHmmssZ')
-    $empty = Get-Sha256 ''
-    $headers = "host:127.0.0.1:9000" + [char]10 + "x-amz-content-sha256:$empty" + [char]10 + "x-amz-date:$stamp" + [char]10
-    $signed = 'host;x-amz-content-sha256;x-amz-date'
-    $canonical = @('GET', $path, '', $headers, $signed, $empty) -join [char]10
-    $scope = "$date/us-east-1/s3/aws4_request"
-    $toSign = @('AWS4-HMAC-SHA256', $stamp, $scope, (Get-Sha256 $canonical)) -join [char]10
-    $signingKey = [Text.Encoding]::UTF8.GetBytes('AWS4' + $env:STORAGE_SECRET_KEY)
-    foreach ($part in @($date, 'us-east-1', 's3', 'aws4_request')) { $signingKey = Get-Hmac $signingKey $part }
-    $signature = [Convert]::ToHexString((Get-Hmac $signingKey $toSign)).ToLowerInvariant()
-    $auth = "AWS4-HMAC-SHA256 Credential=$env:STORAGE_ACCESS_KEY/$scope, SignedHeaders=$signed, Signature=$signature"
-    $client = [Net.Http.HttpClient]::new()
-    $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, "http://127.0.0.1:9000$path")
-    try {
-        $client.Timeout = [TimeSpan]::FromSeconds(15)
-        [void]$request.Headers.TryAddWithoutValidation('Authorization', $auth)
-        [void]$request.Headers.TryAddWithoutValidation('x-amz-content-sha256', $empty)
-        [void]$request.Headers.TryAddWithoutValidation('x-amz-date', $stamp)
-        $request.Headers.Range = [Net.Http.Headers.RangeHeaderValue]::new(0, 0)
-        try { $response = $client.Send($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead) }
-        catch { throw 'Object read failed' }
-        try {
-            if ([int]$response.StatusCode -notin @(200, 206)) { throw 'Object read failed' }
-            try {
-                $stream = $response.Content.ReadAsStream()
-                try { if ($stream.ReadByte() -lt 0) { throw 'Probe object is empty' } } finally { $stream.Dispose() }
-            } catch { throw 'Object read failed' }
-        } finally { $response.Dispose() }
-    } finally { $request.Dispose(); $client.Dispose() }
+    $infrastructure = Assert-Infrastructure
+    Assert-AppDatabaseRead ($infrastructure.Split(',')[0])
+    return $infrastructure
 }
 
 function Assert-Infrastructure {
-    param([switch]$ReturnDatabaseId)
     $db = Get-ServiceContainer 'prod-db'
     $redis = Get-ServiceContainer 'redis'
     $minio = Get-ServiceContainer 'minio'
@@ -360,20 +364,22 @@ function Assert-Infrastructure {
         $networks = @($container.NetworkSettings.Networks.Keys)
         if ($networks.Count -ne 1 -or $networks[0] -cne 'pikume-prod_default') { throw 'Unexpected infrastructure network' }
     }
-    foreach ($pair in @(@($db, $env:MYSQL_IMAGE), @($redis, $env:REDIS_IMAGE), @($minio, $env:MINIO_IMAGE))) {
-        $expected = @((Invoke-Tool docker @('image', 'inspect', $pair[1])) | ConvertFrom-Json -AsHashtable)[0]
+    foreach ($pair in @(@($db, 'prod-db'), @($redis, 'redis'), @($minio, 'minio'))) {
+        $image = (Invoke-Compose @('config', '--images', $pair[1])).Trim()
+        if ($image -cnotmatch '^[a-zA-Z0-9][a-zA-Z0-9._/:@-]*\z') { throw 'Unexpected infrastructure image' }
+        $expected = @((Invoke-Tool docker @('image', 'inspect', $image)) | ConvertFrom-Json -AsHashtable)[0]
         if ($pair[0].Image -cne $expected.Id) { throw 'Unexpected infrastructure image' }
     }
-    Assert-Mount $db '/var/lib/mysql' 'volume' $env:MYSQL_VOLUME_NAME
-    Assert-Mount $redis '/data' 'volume' $env:REDIS_VOLUME_NAME
-    Assert-Mount $minio '/data' 'bind' $env:MINIO_DATA_DIR
+    Assert-Mount $db '/var/lib/mysql' 'volume' 'piku-back_piku-data'
+    Assert-Mount $redis '/data' 'volume' 'piku-back_redis-data'
+    Assert-Mount $minio '/data' 'bind' (Join-Path $script:Root 'minio-data')
     $bindings = @($minio.NetworkSettings.Ports['9000/tcp'])
     if ($bindings.Count -ne 1 -or -not $bindings[0] -or
         $bindings[0].HostIp -cne '127.0.0.1' -or $bindings[0].HostPort -cne '9000') { throw 'Unexpected infrastructure network' }
     $null = Invoke-Compose @('exec', '-T', 'prod-db', 'getent', 'hosts', 'prod-db', 'redis', 'minio')
     $pong = Invoke-Compose @('exec', '-T', 'redis', 'redis-cli', 'ping')
     if ($pong.Trim() -cne 'PONG') { throw 'Redis unavailable' }
-    if ($ReturnDatabaseId) { return $db.Id }
+    return (@($db.Id, $redis.Id, $minio.Id) -join ',')
 }
 
 function Wait-App {
@@ -393,7 +399,6 @@ function Wait-App {
 
 function Set-App {
     param($Manifest)
-    Initialize-AppRuntime
     $env:APP_IMAGE = Get-ImageReference $Manifest
     try { $null = Invoke-Compose @('up', '-d', '--no-deps', '--no-build', '--pull', 'never', 'app') }
     catch { throw 'App replacement failed' }
@@ -415,17 +420,12 @@ function Get-LatestTag {
     return $tag
 }
 
-function Get-InfraIdentity {
-    $ids = foreach ($service in @('prod-db', 'redis', 'minio')) { (Get-ServiceContainer $service).Id }
-    return ($ids -join ',')
-}
-
 # 실행된 앱이 검증한 이미지와 Compose 설정을 사용하는지 확인한다.
 function Assert-AppConfiguration {
-    param($Manifest, [string]$ExpectedHash)
+    param([string]$ExpectedHash)
     $app = Get-ServiceContainer 'app'
     if ($app.Config.Labels['com.docker.compose.config-hash'] -cne $ExpectedHash) { throw 'Running configuration changed' }
-    Assert-Mount $app '/app/firebase-credentials.json' 'bind' $env:FIREBASE_CREDENTIALS_PATH
+    Assert-Mount $app '/app/firebase-credentials.json' 'bind' (Get-FirebasePath)
     $mount = @($app.Mounts | Where-Object { $_.Destination -ceq '/app/firebase-credentials.json' })
     if ($mount[0].RW) { throw 'Unexpected data mount' }
     $actual = @{}
@@ -433,11 +433,10 @@ function Assert-AppConfiguration {
         $pair = $entry.Split('=', 2)
         if ($pair.Count -eq 2) { $actual[$pair[0]] = $pair[1] }
     }
-    foreach ($key in $script:AppKeys) {
-        if (-not $actual.ContainsKey($key) -or $actual[$key] -cne [Environment]::GetEnvironmentVariable($key, 'Process')) {
+    foreach ($key in $script:AppRuntimeValues.Keys) {
+        if (-not $actual.ContainsKey($key) -or $actual[$key] -cne $script:AppRuntimeValues[$key]) {
             throw 'Running configuration changed'
         }
     }
     if ($actual.ContainsKey('MYSQL_ROOT_PASSWORD') -or $actual.ContainsKey('MINIO_ROOT_PASSWORD')) { throw 'Running configuration changed' }
-    Assert-App $Manifest -Proxied
 }

@@ -1,3 +1,4 @@
+# dev에서 검증한 이미지와 정식 릴리스를 발행한다.
 name: Publish backend image
 
 on:
@@ -50,7 +51,7 @@ jobs:
         run: |
           bash scripts/docs-lint.sh
           python3 -B -m unittest discover -s scripts/release -p 'test_*.py'
-          ./gradlew clean test mysqlMigrationTest bootJar
+          ./gradlew clean build mysqlMigrationTest
       - name: Build production image
         run: |
           set -euo pipefail
@@ -58,7 +59,6 @@ jobs:
           trap 'rm -rf "$context"' EXIT
           mapfile -t jars < <(find build/libs -maxdepth 1 -type f -name '*.jar' ! -name '*plain.jar')
           test "${#jars[@]}" -eq 1
-          python3 -B scripts/release/verify_jar.py "${jars[0]}"
           cp "${jars[0]}" "$context/app.jar"
           docker build --platform linux/amd64 -f "$PWD/Dockerfile.release" \
             --label "org.opencontainers.image.revision=$COMMIT" \
@@ -102,8 +102,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$COMMIT"
-          git fetch origin dev:refs/remotes/origin/dev
-          python3 -B scripts/release/release.py check-new --tag "$VERSION" --commit "$COMMIT"
           docker load -i "$RUNNER_TEMP/verified.tar"
           test "$(docker image inspect piku-back-release:verified --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')" = "$COMMIT"
           test "$(docker image inspect piku-back-release:verified --format '{{ index .Config.Labels "org.opencontainers.image.version" }}')" = "${VERSION#v}"
@@ -114,7 +112,6 @@ jobs:
         run: |
           set -euo pipefail
           git fetch origin dev:refs/remotes/origin/dev
-          python3 -B scripts/release/release.py check-new --tag "$VERSION" --commit "$COMMIT"
           error="$(mktemp)"
           trap 'rm -f "$error"' EXIT
           image=ghcr.io/pikume/piku-back
@@ -125,12 +122,12 @@ jobs:
             echo "Cannot establish that image version is unused" >&2
             exit 1
           fi
+          python3 -B scripts/release/release.py check-new --tag "$VERSION" --commit "$COMMIT"
           gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
             -f "ref=refs/tags/$VERSION" -f "sha=$COMMIT" > "$RUNNER_TEMP/tag.json"
           jq -e --arg ref "refs/tags/$VERSION" --arg sha "$COMMIT" \
             '.ref == $ref and .object.type == "commit" and .object.sha == $sha' "$RUNNER_TEMP/tag.json" >/dev/null
           git fetch origin "refs/tags/$VERSION:refs/tags/$VERSION"
-          python3 -B scripts/release/release.py check --tag "$VERSION" --commit "$COMMIT"
       - name: Publish image and immutable release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -146,10 +143,15 @@ jobs:
             echo "Cannot establish that image version is unused" >&2
             exit 1
           fi
-          python3 -B scripts/release/release.py check --tag "$VERSION" --commit "$COMMIT"
+          remote_tag="$(git ls-remote --refs origin "refs/tags/$VERSION" | cut -f1)"
+          test "$remote_tag" = "$COMMIT"
+          verified_id="$(docker image inspect piku-back-release:verified --format '{{.Id}}')"
           docker tag piku-back-release:verified "$image:${VERSION#v}"
           docker push "$image:${VERSION#v}"
-          digest="$(docker image inspect "$image:${VERSION#v}" --format '{{ index .RepoDigests 0 }}' | cut -d@ -f2)"
+          digest="$(docker image inspect "$image:${VERSION#v}" --format '{{range .RepoDigests}}{{println .}}{{end}}' | awk -v prefix="$image@" 'index($0, prefix) == 1 { digest = substr($0, length(prefix) + 1); count++ } END { if (count != 1) exit 1; print digest }')"
+          test -n "$digest"
+          test "$(docker image inspect "$image:${VERSION#v}" --format '{{.Id}}')" = "$verified_id"
+          git fetch origin dev:refs/remotes/origin/dev
           python3 -B scripts/release/release.py manifest --tag "$VERSION" --commit "$COMMIT" --digest "$digest" --output "$RUNNER_TEMP/deployment.json"
           gh release create "$VERSION" "$RUNNER_TEMP/deployment.json" --draft --verify-tag \
             --title "$VERSION" --notes "Backend image release $VERSION."

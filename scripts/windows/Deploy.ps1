@@ -74,8 +74,7 @@ function Invoke-Deployment {
         $env:APP_IMAGE = Get-ImageReference $target
         $stage = 'preflight'
         Initialize-AppRuntime
-        Assert-AppRuntime
-        $infra = Get-InfraIdentity
+        $infra = Assert-AppRuntime
         $stage = 'pull'
         $null = Invoke-Compose @('pull', 'app')
         $null = Assert-Image $target
@@ -86,9 +85,8 @@ function Invoke-Deployment {
         $stage = 'verify'
         Wait-App $target
         if ((Get-AppConfigHash (Get-ImageReference $target)) -cne $hash) { throw 'Running configuration changed' }
-        Assert-AppConfiguration $target $hash
-        Assert-Infrastructure
-        if ((Get-InfraIdentity) -cne $infra) { throw 'Unexpected service container' }
+        Assert-AppConfiguration $hash
+        if ((Assert-Infrastructure) -cne $infra) { throw 'Unexpected service container' }
         Write-DeploymentEvent 'deployed' $stage $target ''
         return 0
     } catch {

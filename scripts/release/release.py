@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
-"""수동 발행 버전과 커밋 이력을 확인한다.
-검증한 커밋과 이미지 정보를 deployment.json으로 기록한다."""
-
+# 릴리스 이력과 태그를 검증하고 배포 명세를 기록한다.
 import argparse
 import json
 from pathlib import Path
@@ -52,16 +50,21 @@ def check_manifest(data, tag):
                 "Unexpected release manifest fields")
 
 
+def remote_tag_commit(tag):
+    refs = run("git", "ls-remote", "origin", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}")
+    remote = dict(line.split()[::-1] for line in refs.splitlines())
+    return remote.get(f"refs/tags/{tag}^{{}}", remote.get(f"refs/tags/{tag}"))
+
+
 def history(tag, commit, *, new=False):
     current = version(tag)
     require(SHA.fullmatch(commit), "Invalid commit")
-    refs = run("git", "ls-remote", "origin", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}")
-    remote = dict(line.split()[::-1] for line in refs.splitlines())
+    remote = remote_tag_commit(tag)
     if new:
-        require(not remote, "Tag already exists")
+        require(remote is None, "Tag already exists")
     else:
         require(run("git", "rev-parse", f"refs/tags/{tag}^{{commit}}") == commit, "Tag changed")
-        require(remote.get(f"refs/tags/{tag}^{{}}", remote.get(f"refs/tags/{tag}")) == commit, "Remote tag changed")
+        require(remote == commit, "Remote tag changed")
     require(ancestor(commit, "origin/dev"), "Commit is outside dev history")
     introduction = run("git", "log", "--format=%H", "--diff-filter=A", "--", "scripts/release/release.py").splitlines()
     require(len(introduction) == 1 and ancestor(introduction[0], commit), "Commit predates release pipeline")
@@ -81,6 +84,7 @@ def history(tag, commit, *, new=False):
     check_manifest(data, previous_tag)
     require(run("git", "rev-parse", f"refs/tags/{previous_tag}^{{commit}}") == data["commit"],
             "Previous release tag and manifest disagree")
+    require(remote_tag_commit(previous_tag) == data["commit"], "Previous remote tag and manifest disagree")
     require(ancestor(data["commit"], commit), "Release does not descend from previous release")
     return data
 

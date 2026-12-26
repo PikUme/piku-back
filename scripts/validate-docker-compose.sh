@@ -6,18 +6,7 @@ set -eu
 
 # Non-sensitive fixtures for rendering the production configuration only.
 export APP_IMAGE="example.invalid/piku-back@sha256:$(printf '%064d' 0)"
-export MYSQL_IMAGE=mysql:8.0 REDIS_IMAGE=redis:7 MINIO_IMAGE=minio/minio:fixture
-export MYSQL_VOLUME_NAME=fixture-mysql REDIS_VOLUME_NAME=fixture-redis
-export MINIO_DATA_DIR=/tmp/fixture-minio FIREBASE_CREDENTIALS_PATH=/tmp/fixture-firebase.json
-export PROD_DB_USERNAME=fixture PROD_DB_PASSWORD=fixture MYSQL_ROOT_PASSWORD=fixture
 export MINIO_ROOT_USER=fixture MINIO_ROOT_PASSWORD=fixture
-export STORAGE_ACCESS_KEY=fixture STORAGE_SECRET_KEY=fixture STORAGE_BUCKET=fixture
-export CLIENT_TO_S3_URL=https://storage.example.invalid JWT_KEY=fixture ADMIN_OTP_ENCRYPTION_KEY=fixture
-export ADMIN_ALLOWED_ORIGINS=https://admin.example.invalid ADMIN_SESSION_COOKIE_NAME=__Secure-a1
-export ADMIN_CSRF_COOKIE_NAME=__Secure-b2 ADMIN_CSRF_HEADER_NAME=X-c3 ADMIN_CSRF_COOKIE_DOMAIN=example.invalid
-export DISCORD_WEBHOOK_URL=https://discord.example.invalid/webhook
-export OUTBOUNDEMAIL_APIKEY=fixture MAIL_FROM_ADDRESS=fixture@example.invalid FEEDBACK_RECIPIENT=fixture@example.invalid
-export MYSQL_ROOT_PASSWORD=fixture
 
 REPOSITORY_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$REPOSITORY_ROOT"
@@ -139,7 +128,9 @@ assert len(ports) == 1
 assert ports[0]["host_ip"] == "127.0.0.1"
 assert str(ports[0]["published"]) == port and str(ports[0]["target"]) == port
 probe = app["healthcheck"]["test"][1]
-assert probe.count("SERVER_PORT:-8080") == 2
+assert probe.count("SERVER_PORT:-8080") == 1
+assert probe.count("/actuator/health") == 1 and "/actuator/health/readiness" not in probe
+assert app["environment"]["MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED"] == "true"
 ' "$expected"
 )
 
@@ -237,6 +228,7 @@ assert environment["MAILPIT_API_URL"] == "http://mailpit:8025/api/v1/send"
   compose_config --format=json $prod_files | python3 -c '
 import json
 import sys
+from pathlib import Path
 
 config = json.load(sys.stdin)
 assert config["name"] == "pikume-prod"
@@ -245,27 +237,45 @@ services = config["services"]
 assert all(set(service["networks"]) == {"default"} for service in services.values())
 app = services["app"]
 assert app["image"].startswith("example.invalid/piku-back@sha256:")
+for service, image in (("prod-db", "mysql:8.0"), ("redis", "redis:latest"), ("minio", "minio/minio:latest")):
+    assert services[service]["image"] == image
+assert app["environment"]["JAVA_TOOL_OPTIONS"] == "-Duser.timezone=Asia/Seoul -XX:-UseBASE64Intrinsics"
 assert app["environment"]["PROD_DB_URL"] == "jdbc:mysql://prod-db:3306/piku_prod"
 assert "SPRING_FLYWAY_ENABLED" not in app["environment"]
 assert app["environment"]["REDIS_URL"] == "redis://redis:6379"
 assert app["environment"]["SERVER_TO_S3_URL"] == "http://minio:9000"
 assert "healthcheck" in app
-assert services["prod-db"]["volumes"][0]["target"] == "/var/lib/mysql"
-assert services["redis"]["volumes"][0]["target"] == "/data"
-for name, volume in (("mysql-data", "fixture-mysql"), ("redis-data", "fixture-redis")):
+for service, source, target in (("prod-db", "mysql-data", "/var/lib/mysql"), ("redis", "redis-data", "/data")):
+    mount = services[service]["volumes"][0]
+    assert mount["type"] == "volume" and mount["source"] == source and mount["target"] == target
+for name, volume in (("mysql-data", "piku-back_piku-data"), ("redis-data", "piku-back_redis-data")):
     assert config["volumes"][name]["external"] is True
     assert config["volumes"][name]["name"] == volume
 data = services["minio"]["volumes"][0]
-assert data["type"] == "bind" and data["source"] == "/tmp/fixture-minio"
+assert data["type"] == "bind" and data["source"] == str(Path(sys.argv[1]) / "minio-data")
 assert data["target"] == "/data" and not data.get("bind", {}).get("create_host_path", False)
 firebase = next(volume for volume in app["volumes"] if volume["target"] == "/app/firebase-credentials.json")
-assert firebase["type"] == "bind" and firebase["source"] == "/tmp/fixture-firebase.json"
+assert firebase["type"] == "bind" and firebase["source"] == str(Path(sys.argv[1]) / "validation-credentials.json")
 assert firebase["read_only"] is True and not firebase.get("bind", {}).get("create_host_path", False)
 assert app["environment"]["GOOGLE_APPLICATION_CREDENTIALS"] == "/app/firebase-credentials.json"
-for key in ("PROD_DB_USERNAME", "PROD_DB_PASSWORD", "STORAGE_ACCESS_KEY", "STORAGE_SECRET_KEY",
-            "JWT_KEY", "ADMIN_OTP_ENCRYPTION_KEY", "DISCORD_WEBHOOK_URL", "OUTBOUNDEMAIL_APIKEY"):
-    assert app["environment"][key]
+assert "MYSQL_ROOT_PASSWORD" not in services["prod-db"]["environment"]
+assert "PROD_DB_USERNAME" not in app["environment"]
+assert "JWT_KEY" not in app["environment"]
+assert "GEMINI_API_KEY" not in app["environment"]
 assert any(p["host_ip"] == "127.0.0.1" and str(p["published"]) == "9000" for p in services["minio"]["ports"])
+' "$REPOSITORY_ROOT"
+
+  # 앱 설정은 표준 입력의 추가 설정으로만 전달하며 특수문자를 보존한다.
+  python3 -c 'import json; value = "한글 " + chr(36)*2 + "value " + chr(34) + "quoted" + chr(34) + chr(10) + "next"; print(json.dumps({"services":{"app":{"environment":{"NEW_APP_SETTING":value,"GEMINI_API_KEY":"fixture-gemini"}}}}, ensure_ascii=False))' |
+    compose_config --format=json $prod_files -f - | python3 -c '
+import json, sys
+services = json.load(sys.stdin)["services"]
+# Compose는 다시 읽을 수 있도록 달러 기호를 이중으로 출력한다.
+expected = "한글 " + chr(36)*2 + "value " + chr(34) + "quoted" + chr(34) + chr(10) + "next"
+assert services["app"]["environment"]["NEW_APP_SETTING"] == expected
+assert services["app"]["environment"]["GEMINI_API_KEY"] == "fixture-gemini"
+assert all(not {"NEW_APP_SETTING", "GEMINI_API_KEY"}.intersection(service.get("environment", {}))
+           for name, service in services.items() if name != "app")
 '
 
   assert_prod_server_port unset 8080

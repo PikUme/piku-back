@@ -1,3 +1,8 @@
+import java.util.zip.ZipException
+import java.util.zip.ZipFile
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
 plugins {
 	id 'java'
 	id 'org.springframework.boot' version '3.5.0'
@@ -103,9 +108,67 @@ def productionClasses = tasks.register('prepareProductionClasses', Sync) {
 	into(layout.buildDirectory.dir('production-classes'))
 }
 
+// 실행 JAR 내부의 인증 파일 이름을 검사한다.
+def verifyExecutableJar = { File archive ->
+	new ZipFile(archive).withCloseable { jar ->
+		def forbidden = jar.entries().find { entry ->
+			def filename = entry.name.tokenize('/').last().toLowerCase(Locale.ROOT)
+			filename ==~ /.*(firebase|adminsdk|service[-_]?account|credential).*\.json/
+		}
+		if (forbidden != null) {
+			throw new GradleException('Executable JAR contains a credential file')
+		}
+	}
+}
+
 tasks.named('bootJar') {
 	dependsOn(productionClasses)
 	classpath = files(configurations.runtimeClasspath, productionClasses.map { it.destinationDir })
+	doLast {
+		verifyExecutableJar(archiveFile.get().asFile)
+	}
+}
+
+// 정상·금지·손상 JAR로 산출물 검사 자체의 동작을 확인한다.
+def verifyJarCheckTest = tasks.register('verifyJarCheckTest') {
+	description = 'Verifies executable JAR credential checks with temporary archives.'
+	group = 'verification'
+	doLast {
+		def directory = temporaryDir
+		def fixture = new File(directory, 'fixture.jar')
+		def writeJar = { String name ->
+			new ZipOutputStream(new FileOutputStream(fixture)).withCloseable { jar ->
+				jar.putNextEntry(new ZipEntry(name))
+				jar.write('fixture'.getBytes('UTF-8'))
+				jar.closeEntry()
+			}
+		}
+		['BOOT-INF/classes/firebase-json-key.json', 'nested/service_account.json',
+		 'nested/example-credentials.json', 'example-adminsdk.json'].each { name ->
+			writeJar(name)
+			try {
+				verifyExecutableJar(fixture)
+				throw new AssertionError("Credential entry was accepted: ${name}")
+			} catch (GradleException expected) {
+				if (expected.message != 'Executable JAR contains a credential file') throw expected
+			}
+		}
+		writeJar('BOOT-INF/classes/application.json')
+		verifyExecutableJar(fixture)
+		writeJar('BOOT-INF/classes/application.yml')
+		verifyExecutableJar(fixture)
+		fixture.text = 'invalid archive'
+		try {
+			verifyExecutableJar(fixture)
+			throw new AssertionError('Invalid archive was accepted')
+		} catch (ZipException expected) {
+			// 손상된 압축 파일은 거부한다.
+		}
+	}
+}
+
+tasks.named('check') {
+	dependsOn verifyJarCheckTest
 }
 
 /**
