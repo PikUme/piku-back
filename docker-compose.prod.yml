@@ -35,12 +35,16 @@ services:
     image: mysql:8.0
     environment:
       MYSQL_DATABASE: piku_prod
+    ports:
+      - "9914:3306"
     volumes:
       - mysql-data:/var/lib/mysql
     restart: unless-stopped
 
   redis:
     image: redis:latest
+    ports:
+      - "6379:6379"
     volumes:
       - redis-data:/data
     restart: unless-stopped
@@ -53,6 +57,7 @@ services:
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD}
     ports:
       - "127.0.0.1:9000:9000"
+      - "9001:9001"
     volumes:
       - type: bind
         source: ./minio-data
