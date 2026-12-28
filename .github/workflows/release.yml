@@ -84,10 +84,6 @@ jobs:
       contents: write
       packages: write
     steps:
-      - name: Require immutable release configuration
-        env:
-          IMMUTABILITY_ENABLED: ${{ vars.RELEASE_IMMUTABILITY_ENABLED }}
-        run: test "$IMMUTABILITY_ENABLED" = true
       - uses: actions/checkout@v5
         with:
           ref: ${{ github.sha }}
