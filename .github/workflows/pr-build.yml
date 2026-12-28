@@ -1,3 +1,4 @@
+# PR의 테스트와 빌드 검사를 실행한다.
 name: Build on PR
 
 on:
@@ -5,6 +6,9 @@ on:
     branches:
       - main
       - dev
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -25,8 +29,14 @@ jobs:
       - name: Lint docs structure
         run: bash scripts/docs-lint.sh
 
-      - name: Test MySQL character id migration
-        run: ./gradlew mysqlMigrationTest
+      - name: Validate Compose configuration
+        run: bash scripts/validate-docker-compose.sh all
 
-      - name: Build with Gradle
-        run: ./gradlew clean build -x test
+      - name: Test release checks
+        run: python3 -B -m unittest discover -s scripts/release -p 'test_*.py'
+
+      - name: Test Windows deployment logic
+        run: pwsh -NoProfile -NonInteractive -File scripts/windows/tests/Deploy.Tests.ps1
+
+      - name: Build and test with Gradle
+        run: ./gradlew clean build mysqlMigrationTest
