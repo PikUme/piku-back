@@ -35,8 +35,5 @@ jobs:
       - name: Test release checks
         run: python3 -B -m unittest discover -s scripts/release -p 'test_*.py'
 
-      - name: Test Windows deployment logic
-        run: pwsh -NoProfile -NonInteractive -File scripts/windows/tests/Deploy.Tests.ps1
-
       - name: Build and test with Gradle
         run: ./gradlew clean build mysqlMigrationTest

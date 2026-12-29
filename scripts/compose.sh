@@ -1,6 +1,6 @@
 #!/bin/sh
 # 개발·모니터링 서비스를 시작하거나 종료할 때 실행한다.
-# 운영 서비스는 상태와 로그만 조회하고 개발 앱은 다시 빌드한다.
+# 개발 앱은 다시 빌드할 수 있다.
 
 set -eu
 
@@ -9,7 +9,7 @@ cd "$REPOSITORY_ROOT"
 
 usage() {
   cat >&2 <<'EOF'
-usage: scripts/compose.sh <dev|prod|monitor> <up|down|rebuild-app|ps|logs> [options]
+usage: scripts/compose.sh <dev|monitor> <up|down|rebuild-app|ps|logs> [options]
 EOF
 }
 
@@ -23,7 +23,7 @@ action=$2
 shift 2
 
 case "$environment" in
-  dev | prod | monitor)
+  dev | monitor)
     ;;
   *)
     usage
@@ -39,23 +39,6 @@ run_compose() {
         -f docker-compose.infra.yml \
         "$@"
       ;;
-    prod)
-      case "${1:-}" in
-        ps | logs)
-          # 조회 전용 보간값은 Compose 자식 프로세스에만 전달한다.
-          MINIO_ROOT_USER=unused-compose-readonly \
-            MINIO_ROOT_PASSWORD=unused-compose-readonly \
-            GOOGLE_APPLICATION_CREDENTIALS=unused-compose-readonly/firebase.json \
-            APP_IMAGE="${APP_IMAGE:-example.invalid/piku-back@sha256:0000000000000000000000000000000000000000000000000000000000000000}" \
-            docker compose --env-file scripts/windows/compose-variables.txt \
-              -f docker-compose.prod.yml "$@"
-          ;;
-        *)
-          printf 'Production operation is disabled in this helper.\n' >&2
-          return 2
-          ;;
-      esac
-      ;;
     monitor)
       docker compose \
         -f docker-compose.monitor.yml \
@@ -66,10 +49,6 @@ run_compose() {
 
 case "$action" in
   up)
-    if [ "$environment" = "prod" ]; then
-      printf 'Production up is disabled in this helper.\n' >&2
-      exit 2
-    fi
     if [ "$environment" = "monitor" ]; then
       run_compose up -d "$@"
     else
@@ -84,19 +63,11 @@ case "$action" in
     fi
     ;;
   down)
-    if [ "$environment" = "prod" ]; then
-      printf 'Production down is disabled in this helper.\n' >&2
-      exit 2
-    fi
     run_compose down "$@"
     ;;
   rebuild-app)
     if [ "$environment" = "monitor" ]; then
       printf 'rebuild-app is only available for dev\n' >&2
-      exit 2
-    fi
-    if [ "$environment" = "prod" ]; then
-      printf 'Production rebuild-app is disabled in this helper.\n' >&2
       exit 2
     fi
     run_compose up -d --build --no-deps "$@" app
