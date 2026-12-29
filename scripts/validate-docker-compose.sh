@@ -356,6 +356,7 @@ assert_compose_runner_failure() {
   expected_message=$2
   shift 2
 
+  : > "$compose_runner_output"
   if PATH="$compose_runner_bin_dir:$PATH" \
     COMPOSE_RUNNER_OUTPUT="$compose_runner_output" \
     scripts/compose.sh "$@" > /dev/null 2> "$compose_runner_error"; then
@@ -400,26 +401,13 @@ compose -f docker-compose.dev.yml -f docker-compose.infra.yml up -d minio
 compose -f docker-compose.dev.yml -f docker-compose.infra.yml --profile provision run --rm -T --interactive=false minio-provision
 compose -f docker-compose.dev.yml -f docker-compose.infra.yml up -d --build" \
     dev up
-  assert_compose_runner_command \
-    "prod ps" \
-    "compose --env-file scripts/windows/compose-variables.txt -f docker-compose.prod.yml ps" \
-    prod ps
-  assert_compose_runner_command \
-    "prod logs" \
-    "compose --env-file scripts/windows/compose-variables.txt -f docker-compose.prod.yml logs -f app" \
-    prod logs app
-  assert_compose_runner_failure \
-    "prod up" \
-    "Production up is disabled" \
-    prod up
-  assert_compose_runner_failure \
-    "prod down" \
-    "Production down is disabled" \
-    prod down
-  assert_compose_runner_failure \
-    "prod rebuild-app" \
-    "Production rebuild-app is disabled" \
-    prod rebuild-app
+  for action in up down rebuild-app ps logs; do
+    assert_compose_runner_failure "prod $action" "usage:" prod "$action"
+    if [ -s "$compose_runner_output" ]; then
+      printf 'prod %s must not invoke Docker\n' "$action" >&2
+      exit 1
+    fi
+  done
   assert_compose_runner_command \
     "monitor up" \
     "compose -f docker-compose.monitor.yml up -d" \
