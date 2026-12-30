@@ -1,7 +1,7 @@
 package com.pikume.back.global.config;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import com.pikume.back.global.adapter.out.email.MailpitEmailAdapter;
 import com.pikume.back.global.adapter.out.email.ResendEmailAdapter;
 import com.pikume.back.global.email.EmailAddress;

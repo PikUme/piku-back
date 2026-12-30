@@ -1,7 +1,7 @@
 package com.pikume.back.user.auth.adapter.in.web.dto.request;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 import com.pikume.back.user.domain.UserAgreementAcceptance;
 import com.pikume.back.user.domain.UserAgreementType;
 import io.swagger.v3.oas.annotations.media.Schema;

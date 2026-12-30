@@ -29,6 +29,7 @@ class RecommendationArchitectureTest {
 				"com.pikume.back.diary.",
 				"com.pikume.back.feed.",
 				"com.fasterxml.jackson.",
+				"tools.jackson.",
 				"org.springframework.");
 
 		assertThat(javaSources(DOMAIN)
@@ -45,6 +46,7 @@ class RecommendationArchitectureTest {
 				"com.pikume.back.diary.",
 				"com.pikume.back.feed.",
 				"com.fasterxml.jackson.",
+				"tools.jackson.",
 				"org.springframework.web.",
 				"org.springframework.data.");
 

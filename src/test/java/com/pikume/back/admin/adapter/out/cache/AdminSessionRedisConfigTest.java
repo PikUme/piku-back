@@ -1,4 +1,4 @@
-package com.pikume.back.global.config;
+package com.pikume.back.admin.adapter.out.cache;
 
 import com.pikume.back.admin.application.port.out.AdminSessionCacheEntry;
 import com.pikume.back.admin.domain.AdminSessionPhase;
@@ -13,16 +13,16 @@ import java.time.LocalDateTime;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
-@DisplayName("RedisConfig")
-class RedisConfigTest {
+@DisplayName("AdminSessionRedisConfig")
+class AdminSessionRedisConfigTest {
 
 	@Test
 	@DisplayName("관리자 세션 캐시 엔트리를 실제 Redis 값 직렬화기로 왕복 변환한다")
 	void roundTripsAdminSessionCacheEntry() {
-		RedisTemplate<String, Object> template =
-				new RedisConfig().redisTemplate(mock(RedisConnectionFactory.class));
+		RedisTemplate<String, AdminSessionCacheEntry> template =
+				new AdminSessionRedisConfig().adminSessionRedisTemplate(mock(RedisConnectionFactory.class));
 		@SuppressWarnings("unchecked")
-		RedisSerializer<Object> serializer = (RedisSerializer<Object>) template.getValueSerializer();
+		RedisSerializer<AdminSessionCacheEntry> serializer = (RedisSerializer<AdminSessionCacheEntry>) template.getValueSerializer();
 		AdminSessionCacheEntry entry = new AdminSessionCacheEntry(
 				"session-1",
 				"admin-1",

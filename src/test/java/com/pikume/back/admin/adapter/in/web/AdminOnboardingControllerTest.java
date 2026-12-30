@@ -1,6 +1,6 @@
 package com.pikume.back.admin.adapter.in.web;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import com.pikume.back.admin.adapter.in.web.dto.request.SetAdminCredentialsRequest;
 import com.pikume.back.admin.adapter.in.web.dto.request.TemporaryAdminLoginRequest;
 import com.pikume.back.admin.adapter.in.web.problem.AdminExceptionHandler;

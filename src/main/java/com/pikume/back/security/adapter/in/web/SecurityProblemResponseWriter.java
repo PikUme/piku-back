@@ -1,6 +1,7 @@
 package com.pikume.back.security.adapter.in.web;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import com.pikume.back.global.error.ApiProblemType;
 import com.pikume.back.global.error.ProblemDetailFactory;
 import jakarta.servlet.http.HttpServletRequest;
@@ -37,6 +38,10 @@ public class SecurityProblemResponseWriter {
 						+ StandardCharsets.UTF_8.name());
 		response.setCharacterEncoding(StandardCharsets.UTF_8.name());
 		response.setHeader("Cache-Control", "no-store");
-		objectMapper.writeValue(response.getWriter(), body);
+		try {
+			objectMapper.writeValue(response.getWriter(), body);
+		} catch (JacksonException e) {
+			throw new IOException("Problem Details 응답을 작성할 수 없습니다.", e);
+		}
 	}
 }
