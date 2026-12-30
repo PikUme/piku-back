@@ -1,12 +1,14 @@
 package com.pikume.back.diary.application.service;
 
-import com.fasterxml.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import com.pikume.back.diary.application.dto.DiaryGalleryCursor;
 import com.pikume.back.diary.application.exception.InvalidDiaryGalleryCursorException;
 
 import java.time.LocalDate;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -15,7 +17,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class DiaryGalleryCursorTokenCodecTest {
 
 	private final DiaryGalleryCursorTokenCodec codec = new DiaryGalleryCursorTokenCodec(
-			JsonMapper.builder().findAndAddModules().build());
+			JsonMapper.builder().build());
 
 	@Test
 	@DisplayName("갤러리 cursor를 opaque token으로 인코딩하고 다시 디코딩한다")
@@ -27,6 +29,19 @@ class DiaryGalleryCursorTokenCodecTest {
 
 		assertThat(token).isNotBlank();
 		assertThat(decoded).isEqualTo(cursor);
+	}
+
+	@Test
+	@DisplayName("기존 JSON 날짜 형식의 갤러리 cursor를 읽고 같은 형식으로 쓴다")
+	void preservesLegacyCursorFormat() {
+		String legacyJson = "{\"date\":\"2026-05-31\",\"diaryId\":42}";
+		String legacyToken = Base64.getUrlEncoder().withoutPadding()
+				.encodeToString(legacyJson.getBytes(StandardCharsets.UTF_8));
+
+		DiaryGalleryCursor cursor = new DiaryGalleryCursor(LocalDate.of(2026, 5, 31), 42L);
+		assertThat(codec.decode(legacyToken)).isEqualTo(cursor);
+		assertThat(new String(Base64.getUrlDecoder().decode(codec.encode(cursor)), StandardCharsets.UTF_8))
+				.isEqualTo(legacyJson);
 	}
 
 	@Test

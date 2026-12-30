@@ -1,11 +1,11 @@
 package com.pikume.back.social.adapter.in.web;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -53,7 +53,7 @@ class SocialOpenApiIntegrationTest {
 		assertThat(responseContent.isObject() && !responseContent.isEmpty())
 				.as("%s의 생성된 200 응답 content", path)
 				.isTrue();
-		JsonNode responseSchema = responseContent.elements().next().path("schema");
+		JsonNode responseSchema = responseContent.values().iterator().next().path("schema");
 		JsonNode pageSchema = resolveReference(document, responseSchema);
 		JsonNode contentSchema = resolveReference(document, pageSchema.path("properties").path("content"));
 		JsonNode itemSchema = contentSchema.path("items");

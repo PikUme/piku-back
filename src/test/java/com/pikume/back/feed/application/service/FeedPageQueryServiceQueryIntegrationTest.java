@@ -7,6 +7,8 @@ import com.pikume.back.diary.domain.Diary;
 import com.pikume.back.diary.domain.Photo;
 import com.pikume.back.diary.domain.vo.DiaryVisibility;
 import com.pikume.back.feed.adapter.out.persistence.FeedClickJpaRepository;
+import com.pikume.back.feed.application.dto.FeedBucket;
+import com.pikume.back.feed.application.dto.FeedCursor;
 import com.pikume.back.feed.application.dto.FeedCursorPage;
 import com.pikume.back.feed.application.dto.FeedCursorRequest;
 import com.pikume.back.feed.application.dto.FeedDiaryResult;
@@ -41,6 +43,9 @@ class FeedPageQueryServiceQueryIntegrationTest extends AbstractJpaQueryCountInte
 
 	@Autowired
 	private FeedDetailQueryService feedDetailQueryService;
+
+	@Autowired
+	private FeedCursorTokenCodec feedCursorTokenCodec;
 
 	@Autowired
 	private UserJpaRepository userJpaRepository;
@@ -197,6 +202,11 @@ class FeedPageQueryServiceQueryIntegrationTest extends AbstractJpaQueryCountInte
 				new FeedCursorRequest(null, 4),
 				viewer.getId());
 
+		assertThat(firstPage.nextCursor()).isNotBlank();
+		assertThat(feedCursorTokenCodec.decode(firstPage.nextCursor())).isEqualTo(
+				FeedCursor.recommended(FeedBucket.NOT_CONSUMED_FRIEND, 3, 2,
+						LocalDateTime.of(2026, 3, 8, 8, 0), friendHigh.getId()));
+
 		FeedCursorPage<FeedDiaryResult> secondPage = feedPageQueryService.queryPage(
 				new FeedCursorRequest(firstPage.nextCursor(), 3),
 				viewer.getId());
@@ -233,6 +243,10 @@ class FeedPageQueryServiceQueryIntegrationTest extends AbstractJpaQueryCountInte
 		FeedCursorPage<FeedDiaryResult> firstPage = feedPageQueryService.queryPage(
 				new FeedCursorRequest(null, 3, FeedSortMode.LATEST),
 				viewer.getId());
+
+		assertThat(firstPage.nextCursor()).isNotBlank();
+		assertThat(feedCursorTokenCodec.decode(firstPage.nextCursor())).isEqualTo(
+				FeedCursor.latest(LocalDate.of(2026, 3, 5), friendMid.getId()));
 
 		FeedCursorPage<FeedDiaryResult> secondPage = feedPageQueryService.queryPage(
 				new FeedCursorRequest(firstPage.nextCursor(), 3, FeedSortMode.LATEST),

@@ -35,27 +35,27 @@ class SecurityOpenApiTest {
 						UserPrincipal.class,
 						HttpServletRequest.class),
 				LoginResponse.class,
-				true);
+				"401");
 		assertResponses(
 				LoginController.class.getDeclaredMethod(
 						"login",
 						LoginRequest.class,
 						HttpServletRequest.class),
 				LoginResponse.class,
-				true);
+				"400", "401");
 		assertResponses(
 				LoginController.class.getDeclaredMethod(
 						"reissue",
 						HttpServletRequest.class),
 				MessageResponse.class,
-				true);
+				"401");
 		assertResponses(
 				LoginController.class.getDeclaredMethod(
 						"logout",
 						UserPrincipal.class,
 						HttpServletRequest.class),
 				MessageResponse.class,
-				true);
+				"401");
 	}
 
 	@Test
@@ -67,14 +67,14 @@ class SecurityOpenApiTest {
 						LoginRequest.class,
 						HttpServletRequest.class),
 				MobileLoginResponse.class,
-				true);
+				"400", "401");
 		assertResponses(
 				MobileAuthController.class.getDeclaredMethod(
 						"reissue",
 						MobileReissueRequest.class,
 						HttpServletRequest.class),
 				MobileReissueResponse.class,
-				true);
+				"401");
 
 		Method logout = MobileAuthController.class.getDeclaredMethod(
 				"logout",
@@ -85,17 +85,21 @@ class SecurityOpenApiTest {
 		assertSuccessContent(response, MessageResponse.class);
 	}
 
-	private void assertResponses(Method method, Class<?> successType, boolean hasUnauthorizedResponse) {
+	private void assertResponses(Method method, Class<?> successType, String... errorCodes) {
 		Map<String, ApiResponse> responses = Arrays.stream(method.getAnnotation(ApiResponses.class).value())
 				.collect(Collectors.toMap(ApiResponse::responseCode, Function.identity()));
 
 		assertSuccessContent(responses.get("200"), successType);
-		if (hasUnauthorizedResponse) {
-			ApiResponse unauthorized = responses.get("401");
-			assertThat(unauthorized.content()).hasSize(1);
-			assertThat(unauthorized.content()[0].mediaType()).isEqualTo("application/problem+json");
-			assertThat(unauthorized.content()[0].schema().implementation()).isEqualTo(ProblemDetail.class);
+		for (String errorCode : errorCodes) {
+			assertProblemContent(responses.get(errorCode));
 		}
+	}
+
+	private void assertProblemContent(ApiResponse response) {
+		assertThat(response).isNotNull();
+		assertThat(response.content()).hasSize(1);
+		assertThat(response.content()[0].mediaType()).isEqualTo("application/problem+json");
+		assertThat(response.content()[0].schema().implementation()).isEqualTo(ProblemDetail.class);
 	}
 
 	private void assertSuccessContent(ApiResponse response, Class<?> successType) {

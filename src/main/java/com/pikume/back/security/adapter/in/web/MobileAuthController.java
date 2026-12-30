@@ -53,6 +53,12 @@ public class MobileAuthController {
 							mediaType = "application/json",
 							schema = @Schema(implementation = MobileLoginResponse.class))),
 			@ApiResponse(
+					responseCode = "400",
+					description = "잘못된 요청 본문",
+					content = @Content(
+							mediaType = "application/problem+json",
+							schema = @Schema(implementation = ProblemDetail.class))),
+			@ApiResponse(
 					responseCode = "401",
 					description = "로그인 실패",
 					content = @Content(
