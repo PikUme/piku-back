@@ -1,6 +1,6 @@
 package com.pikume.back.security.adapter.in.web;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import com.pikume.back.PikuBackApplication;
 import com.pikume.back.user.auth.application.dto.LoginResult;
 import com.pikume.back.user.application.dto.UserAvatarReference;
@@ -10,7 +10,7 @@ import com.pikume.back.user.auth.application.port.in.ReissueSessionUseCase;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;

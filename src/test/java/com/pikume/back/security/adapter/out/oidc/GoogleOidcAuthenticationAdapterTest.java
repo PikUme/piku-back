@@ -1,14 +1,12 @@
 package com.pikume.back.security.adapter.out.oidc;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import com.pikume.back.user.auth.application.exception.GoogleOidcAuthorizationCodeRejectedException;
 import com.pikume.back.user.auth.application.exception.GoogleOidcProviderUnavailableException;
 import com.pikume.back.user.auth.application.exception.InvalidGoogleOidcIdentityException;
 import com.pikume.back.user.auth.application.model.GoogleOidcIdentity;
 import com.pikume.back.user.auth.application.port.out.GoogleAuthenticationAvailabilityPort;
 import io.jsonwebtoken.Jwts;
-import io.jsonwebtoken.SignatureAlgorithm;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -38,7 +36,6 @@ import java.security.interfaces.RSAPublicKey;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Base64;
-import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.BrokenBarrierException;
@@ -671,6 +668,8 @@ class GoogleOidcAuthenticationAdapterTest {
 						EXPECTED_NONCE, Instant.now().plusSeconds(300))),
 				Arguments.of("audience", claims("https://accounts.google.com", "another-client", SUBJECT, EMAIL, true,
 						EXPECTED_NONCE, Instant.now().plusSeconds(300))),
+				Arguments.of("duplicate audience", claims("https://accounts.google.com",
+						List.of(CLIENT_ID, CLIENT_ID), SUBJECT, EMAIL, true, EXPECTED_NONCE, Instant.now().plusSeconds(300))),
 				Arguments.of("additional audience", new JwtClaims(
 						"https://accounts.google.com", List.of(CLIENT_ID, "untrusted-client"), SUBJECT, EMAIL, true,
 						EXPECTED_NONCE, CLIENT_ID, Instant.now().plusSeconds(300))),
@@ -882,11 +881,11 @@ class GoogleOidcAuthenticationAdapterTest {
 		claimValues.put("nonce", claims.nonce());
 		if (claims.azp() != null) claimValues.put("azp", claims.azp());
 		Object expiration = claims.expiration();
-		claimValues.put("exp", expiration instanceof Instant instant ? Date.from(instant) : expiration);
+		claimValues.put("exp", expiration instanceof Instant instant ? instant.getEpochSecond() : expiration);
 		return Jwts.builder()
-				.setHeaderParam("kid", keyId)
-				.addClaims(claimValues)
-				.signWith(keyPair.getPrivate(), SignatureAlgorithm.RS256)
+				.header().keyId(keyId).and()
+				.content(OBJECT_MAPPER.writeValueAsBytes(claimValues))
+				.signWith(keyPair.getPrivate(), Jwts.SIG.RS256)
 				.compact();
 	}
 
@@ -899,11 +898,7 @@ class GoogleOidcAuthenticationAdapterTest {
 	}
 
 	private static String json(Object value) {
-		try {
-			return OBJECT_MAPPER.writeValueAsString(value);
-		} catch (JsonProcessingException exception) {
-			throw new IllegalStateException(exception);
-		}
+		return OBJECT_MAPPER.writeValueAsString(value);
 	}
 
 	private static KeyPair createRsaKeyPair() {

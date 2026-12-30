@@ -1,7 +1,7 @@
 package com.pikume.back.user.auth.adapter.in.web.dto.request;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 import com.pikume.back.user.domain.UserAgreementAcceptance;
 import com.pikume.back.user.domain.UserAgreementType;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -42,15 +42,6 @@ public class SignupRequest {
 	@JsonInclude(JsonInclude.Include.NON_NULL)
 	@Schema(implementation = AgreementsSchema.class, requiredMode = Schema.RequiredMode.REQUIRED)
 	private JsonNode agreements;
-
-	public SignupRequest(String email, String password, String nickname, Long fixedCharacterId,
-			String emailVerificationToken) {
-		this.email = email;
-		this.password = password;
-		this.nickname = nickname;
-		this.fixedCharacterId = fixedCharacterId;
-		this.emailVerificationToken = emailVerificationToken;
-	}
 
 	public boolean termsAccepted() {
 		return strictBoolean("terms");

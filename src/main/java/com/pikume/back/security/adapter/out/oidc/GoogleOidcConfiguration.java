@@ -1,6 +1,6 @@
 package com.pikume.back.security.adapter.out.oidc;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import com.pikume.back.user.auth.application.port.out.GoogleAuthenticationAvailabilityPort;
 import com.pikume.back.user.auth.application.port.out.GoogleOidcAuthenticationPort;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;

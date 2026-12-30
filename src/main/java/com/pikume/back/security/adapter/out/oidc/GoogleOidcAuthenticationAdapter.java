@@ -1,8 +1,9 @@
 package com.pikume.back.security.adapter.out.oidc;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import com.pikume.back.user.auth.application.exception.GoogleOidcAuthorizationCodeRejectedException;
 import com.pikume.back.user.auth.application.exception.GoogleOidcProviderUnavailableException;
 import com.pikume.back.user.auth.application.exception.InvalidGoogleOidcIdentityException;
@@ -125,9 +126,9 @@ final class GoogleOidcAuthenticationAdapter implements GoogleOidcAuthenticationP
 		ProviderMetadata metadata = providerMetadata();
 		String idToken = exchangeCode(providerCode, oidcPkceVerifier, metadata);
 		try {
-			Claims claims = verifyIdentityToken(idToken, expectedNonce, metadata.jwksUri());
-			String subject = claims.get("sub", String.class);
-			String email = claims.get("email", String.class);
+			JsonNode claims = verifyIdentityToken(idToken, expectedNonce, metadata.jwksUri());
+			String subject = textValue(claims, "sub");
+			String email = textValue(claims, "email");
 			if (!isValidSubject(subject) || email == null || email.isBlank() || email.length() > 255) {
 				throw new InvalidGoogleOidcIdentityException();
 			}
@@ -173,7 +174,7 @@ final class GoogleOidcAuthenticationAdapter implements GoogleOidcAuthenticationP
 		return idToken;
 	}
 
-	private Claims verifyIdentityToken(String idToken, String expectedNonce, URI jwksUri) {
+	private JsonNode verifyIdentityToken(String idToken, String expectedNonce, URI jwksUri) {
 		String[] segments = idToken.split("\\.", -1);
 		if (segments.length != 3 || segments[0].isBlank()) {
 			throw new InvalidGoogleOidcIdentityException();
@@ -183,7 +184,7 @@ final class GoogleOidcAuthenticationAdapter implements GoogleOidcAuthenticationP
 		try {
 			byte[] encodedHeader = Base64.getUrlDecoder().decode(segments[0]);
 			header = objectMapper.readTree(encodedHeader);
-		} catch (IllegalArgumentException | IOException exception) {
+		} catch (IllegalArgumentException | JacksonException exception) {
 			throw new InvalidGoogleOidcIdentityException();
 		}
 
@@ -196,29 +197,42 @@ final class GoogleOidcAuthenticationAdapter implements GoogleOidcAuthenticationP
 		PublicKey signingKey = signingKey(keyId, jwksUri);
 		Claims claims;
 		try {
-			claims = Jwts.parserBuilder()
-					.setSigningKey(signingKey)
+			claims = Jwts.parser()
+					.verifyWith(signingKey)
 					.build()
-					.parseClaimsJws(idToken)
-					.getBody();
+					.parseSignedClaims(idToken)
+					.getPayload();
 		} catch (JwtException | IllegalArgumentException exception) {
 			throw new InvalidGoogleOidcIdentityException();
 		}
 
-		String issuer = claims.get("iss", String.class);
+		// JJWT normalizes registered claims. Check the signed JSON to retain the
+		// original claim types and audience count, including duplicate values.
+		JsonNode payload;
+		try {
+			payload = objectMapper.readerFor(JsonNode.class)
+					.with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+					.readValue(Base64.getUrlDecoder().decode(segments[1]));
+		} catch (IllegalArgumentException | JacksonException exception) {
+			throw new InvalidGoogleOidcIdentityException();
+		}
+		if (payload == null || !payload.isObject()) {
+			throw new InvalidGoogleOidcIdentityException();
+		}
+		String issuer = textValue(payload, "iss");
 		if (!EXPECTED_ISSUER.equals(issuer) && !ALTERNATE_ISSUER.equals(issuer)) {
 			throw new InvalidGoogleOidcIdentityException();
 		}
-		if (!hasExpectedAudience(claims, properties.getClientId())) {
+		if (!hasExpectedAudience(payload, properties.getClientId())) {
 			throw new InvalidGoogleOidcIdentityException();
 		}
-		if (claims.getExpiration() == null || claims.getExpiration().toInstant().isBefore(Instant.now())) {
+		if (claims.getExpiration() == null || !claims.getExpiration().toInstant().isAfter(Instant.now())) {
 			throw new InvalidGoogleOidcIdentityException();
 		}
-		if (!nonceMatches(expectedNonce, claims.get("nonce", String.class))) {
+		if (!nonceMatches(expectedNonce, textValue(payload, "nonce"))) {
 			throw new InvalidGoogleOidcIdentityException();
 		}
-		return claims;
+		return payload;
 	}
 
 	private PublicKey signingKey(String keyId, URI jwksUri) {
@@ -435,9 +449,14 @@ final class GoogleOidcAuthenticationAdapter implements GoogleOidcAuthenticationP
 		if (body.length == 0 || body.length > MAX_PROVIDER_RESPONSE_BYTES) {
 			throw new GoogleOidcProviderUnavailableException();
 		}
-		JsonNode document = objectMapper.readerFor(JsonNode.class)
-				.with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-				.readValue(body);
+		JsonNode document;
+		try {
+			document = objectMapper.readerFor(JsonNode.class)
+					.with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+					.readValue(body);
+		} catch (JacksonException exception) {
+			throw new GoogleOidcProviderUnavailableException();
+		}
 		if (document == null || !document.isObject()) {
 			throw new GoogleOidcProviderUnavailableException();
 		}
@@ -493,18 +512,20 @@ final class GoogleOidcAuthenticationAdapter implements GoogleOidcAuthenticationP
 		return ttl;
 	}
 
-	private static boolean hasExpectedAudience(Claims claims, String clientId) {
-		Object audience = claims.get("aud");
-		if (claims.containsKey("azp") && !(claims.get("azp") instanceof String)) {
+	private static boolean hasExpectedAudience(JsonNode claims, String clientId) {
+		JsonNode authorizedParty = claims.get("azp");
+		if (authorizedParty != null && !authorizedParty.isString()) {
 			return false;
 		}
-		if (audience instanceof String value) {
-			return clientId.equals(value);
+		JsonNode audience = claims.get("aud");
+		if (audience == null) {
+			return false;
 		}
-		if (audience instanceof Collection<?> values) {
-			return values.size() == 1 && clientId.equals(values.iterator().next());
+		if (audience.isString()) {
+			return clientId.equals(audience.asString());
 		}
-		return false;
+		return audience.isArray() && audience.size() == 1
+				&& audience.get(0).isString() && clientId.equals(audience.get(0).asString());
 	}
 
 	private static boolean isValidSubject(String subject) {
@@ -514,8 +535,9 @@ final class GoogleOidcAuthenticationAdapter implements GoogleOidcAuthenticationP
 		return subject.chars().allMatch(character -> character >= 0x21 && character <= 0x7e);
 	}
 
-	private static boolean isEmailVerified(Object emailVerified) {
-		return Boolean.TRUE.equals(emailVerified) || "true".equals(emailVerified);
+	private static boolean isEmailVerified(JsonNode emailVerified) {
+		return emailVerified != null && (emailVerified.isBoolean() && emailVerified.booleanValue()
+				|| emailVerified.isString() && "true".equals(emailVerified.asString()));
 	}
 
 	private static boolean nonceMatches(String expectedNonce, String actualNonce) {

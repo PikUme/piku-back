@@ -4,8 +4,9 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import com.pikume.back.global.error.ProblemDetailFactory;
 import com.pikume.back.security.adapter.out.token.JwtTokenProvider;
 import com.pikume.back.security.principal.UserPrincipal;
@@ -59,8 +60,7 @@ class BearerTokenAuthenticationFilterTest {
 
 	@BeforeEach
 	void setUp() {
-		objectMapper = new ObjectMapper();
-		objectMapper.addMixIn(ProblemDetail.class, ProblemDetailJacksonMixin.class);
+		objectMapper = JsonMapper.builder().addMixIn(ProblemDetail.class, ProblemDetailJacksonMixin.class).build();
 		authenticationFilter = new BearerTokenAuthenticationFilter(
 				jwtTokenProvider,
 				queryUserIdentityUseCase,

@@ -4,8 +4,8 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import com.pikume.back.security.adapter.in.web.AuthWebConstants;
 import com.pikume.back.security.adapter.out.persistence.RefreshTokenJpaRepository;
 import com.pikume.back.security.adapter.out.token.JwtTokenProvider;
@@ -31,7 +31,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
@@ -48,7 +47,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.web.servlet.mvc.method.annotation.HttpEntityMethodProcessor;
 import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.MySQLContainer;
+import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
@@ -91,7 +90,7 @@ class GoogleAuthenticationRuntimeHttpIntegrationTest {
 	private static final String RAW_PASSWORD = "runtime-http-test-password";
 
 	@Container
-	private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4")
+	private static final MySQLContainer MYSQL = new MySQLContainer("mysql:8.4")
 			.withDatabaseName("google_runtime_http_test")
 			.withUsername("test")
 			.withPassword("test");
@@ -99,9 +98,6 @@ class GoogleAuthenticationRuntimeHttpIntegrationTest {
 	@Container
 	private static final GenericContainer<?> REDIS = new GenericContainer<>("redis:7.4-alpine")
 			.withExposedPorts(6379);
-
-	@Autowired
-	private TestRestTemplate http;
 
 	@LocalServerPort
 	private int port;
@@ -166,7 +162,7 @@ class GoogleAuthenticationRuntimeHttpIntegrationTest {
 				"runtime-http-member",
 				1L));
 
-		ResponseEntity<String> login = http.exchange(
+		ResponseEntity<String> login = exchange(
 				"/api/auth/login",
 				HttpMethod.POST,
 				jsonRequest(Map.of("email", EMAIL, "password", RAW_PASSWORD)),
@@ -184,7 +180,7 @@ class GoogleAuthenticationRuntimeHttpIntegrationTest {
 		assertThat(refreshSessions.findByRefreshToken(refreshToken).orElseThrow().getUserId())
 				.isEqualTo(member.getId());
 
-		ResponseEntity<String> invalidGoogleRequest = http.exchange(
+		ResponseEntity<String> invalidGoogleRequest = exchange(
 				"/api/users/me/auth/google/attempts",
 				HttpMethod.POST,
 				bearerJsonRequest(originalAccessToken, "{"),
@@ -198,7 +194,7 @@ class GoogleAuthenticationRuntimeHttpIntegrationTest {
 		assertThat(invalidGoogleBody.path("instance").asText()).isEqualTo("/api/users/me/auth/google/attempts");
 		assertThat(invalidGoogleBody.path("code").asText()).isEqualTo("GOOGLE_INVALID_REQUEST");
 
-		ResponseEntity<String> invalidGeneralRequest = http.exchange(
+		ResponseEntity<String> invalidGeneralRequest = exchange(
 				"/api/auth/login",
 				HttpMethod.POST,
 				new HttpEntity<>("{", jsonHeaders()),
@@ -209,7 +205,7 @@ class GoogleAuthenticationRuntimeHttpIntegrationTest {
 				.isEqualTo("https://api.pikume.com/problems/common/malformed-request");
 		assertThat(invalidGeneralBody.path("code").isMissingNode()).isTrue();
 
-		ResponseEntity<String> methods = http.exchange(
+		ResponseEntity<String> methods = exchange(
 				"/api/users/me/auth/methods",
 				HttpMethod.GET,
 				bearerRequest(originalAccessToken),
@@ -228,7 +224,7 @@ class GoogleAuthenticationRuntimeHttpIntegrationTest {
 		assertThat(methodsBody.has("googleLinkVersion")).isTrue();
 		assertThat(methodsBody.get("googleLinkVersion").isNull()).isTrue();
 
-		ResponseEntity<String> disabledGoogleStart = http.exchange(
+		ResponseEntity<String> disabledGoogleStart = exchange(
 				"/api/users/me/auth/google/attempts",
 				HttpMethod.POST,
 				bearerJsonRequest(
@@ -244,7 +240,7 @@ class GoogleAuthenticationRuntimeHttpIntegrationTest {
 		assertThat(disabledGoogleStart.getHeaders().getFirst("Referrer-Policy")).isEqualTo("no-referrer");
 		assertThat(redis.keys("google-auth:{auth}:*")).isEmpty();
 
-		ResponseEntity<String> reissue = http.exchange(
+		ResponseEntity<String> reissue = exchange(
 				"/api/auth/reissue",
 				HttpMethod.POST,
 				cookieRequest(refreshCookie),
@@ -253,7 +249,7 @@ class GoogleAuthenticationRuntimeHttpIntegrationTest {
 		String reissuedAccessToken = bearerToken(reissue.getHeaders());
 		assertThat(refreshSessions.findByRefreshToken(refreshToken)).isPresent();
 
-		ResponseEntity<String> logout = http.exchange(
+		ResponseEntity<String> logout = exchange(
 				"/api/auth/logout",
 				HttpMethod.POST,
 				bearerRequest(reissuedAccessToken),
@@ -261,7 +257,7 @@ class GoogleAuthenticationRuntimeHttpIntegrationTest {
 		assertThat(logout.getStatusCode()).isEqualTo(HttpStatus.OK);
 		assertThat(refreshSessions.findByRefreshToken(refreshToken)).isEmpty();
 
-		ResponseEntity<String> reissueAfterLogout = http.exchange(
+		ResponseEntity<String> reissueAfterLogout = exchange(
 				"/api/auth/reissue",
 				HttpMethod.POST,
 				cookieRequest(refreshCookie),
@@ -270,7 +266,7 @@ class GoogleAuthenticationRuntimeHttpIntegrationTest {
 		assertThat(objectMapper.readTree(reissueAfterLogout.getBody()).path("type").asText())
 				.isEqualTo("https://api.pikume.com/problems/security/invalid-refresh-token");
 
-		ResponseEntity<String> protectedWithoutAccessToken = http.exchange(
+		ResponseEntity<String> protectedWithoutAccessToken = exchange(
 				"/api/users/me/auth/methods",
 				HttpMethod.GET,
 				new HttpEntity<>(jsonHeaders()),
@@ -313,7 +309,7 @@ class GoogleAuthenticationRuntimeHttpIntegrationTest {
 			logger.setLevel(Level.toLevel(logLevel));
 			logger.setAdditive(false);
 			logger.addAppender(capture);
-			methods = http.exchange(
+			methods = exchange(
 					"/api/users/me/auth/methods",
 					HttpMethod.GET,
 					bearerRequest(accessToken),
@@ -389,6 +385,20 @@ class GoogleAuthenticationRuntimeHttpIntegrationTest {
 		assertThat(expiredCallback.headers().firstValue(HttpHeaders.LOCATION)).isEmpty();
 		assertThat(objectMapper.readTree(expiredCallback.body()).path("code").asText())
 				.isEqualTo("GOOGLE_INVALID_REQUEST");
+	}
+
+	private <T> ResponseEntity<T> exchange(
+			String path, HttpMethod method, HttpEntity<?> entity, Class<T> responseType) throws Exception {
+		HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path));
+		entity.getHeaders().forEach((name, values) -> values.forEach(value -> request.header(name, value)));
+		Object body = entity.getBody();
+		String json = body instanceof String text ? text : body == null ? null : objectMapper.writeValueAsString(body);
+		request.method(method.name(), json == null
+				? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(json));
+		HttpResponse<String> response = noRedirectHttp.send(request.build(), HttpResponse.BodyHandlers.ofString());
+		HttpHeaders headers = new HttpHeaders();
+		response.headers().map().forEach(headers::put);
+		return ResponseEntity.status(response.statusCode()).headers(headers).body(responseType.cast(response.body()));
 	}
 
 	private HttpResponse<String> getCallbackWithoutRedirect(String state) throws Exception {

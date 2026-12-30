@@ -1,46 +1,76 @@
+name: pikume-prod
+
 services:
   app:
-    container_name: piku-prod-app
-    depends_on:
-      - prod-db
-      - redis
-      - minio
-    build:
-      context: .
-    env_file:
-      - .env
+    image: ${APP_IMAGE:?Set APP_IMAGE to the published image digest}
     environment:
       PROFILE: prod
       SERVER_PORT: ${SERVER_PORT:-8080}
       PROD_DB_URL: jdbc:mysql://prod-db:3306/piku_prod
       REDIS_URL: redis://redis:6379
       SERVER_TO_S3_URL: http://minio:9000
-      CLIENT_TO_S3_URL: ${CLIENT_TO_S3_URL:-http://localhost:9000}
       GOOGLE_APPLICATION_CREDENTIALS: /app/firebase-credentials.json
+      MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: "true"
+      JAVA_TOOL_OPTIONS: '-Duser.timezone=Asia/Seoul -XX:-UseBASE64Intrinsics'
     ports:
-      - "${SERVER_PORT:-8080}:${SERVER_PORT:-8080}"
+      - "127.0.0.1:${SERVER_PORT:-8080}:${SERVER_PORT:-8080}"
     volumes:
-      - ./logs:/app/logs
-      - ./${GOOGLE_APPLICATION_CREDENTIALS}:/app/firebase-credentials.json:ro
+      - type: bind
+        source: ./${GOOGLE_APPLICATION_CREDENTIALS:?Set GOOGLE_APPLICATION_CREDENTIALS}
+        target: /app/firebase-credentials.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - app-logs:/app/logs
     restart: unless-stopped
+    stop_grace_period: 120s
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:${SERVER_PORT:-8080}/actuator || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:$${SERVER_PORT:-8080}/actuator/health"]
       interval: 30s
       timeout: 10s
       retries: 5
-      start_period: 40s
+      start_period: 60s
 
   prod-db:
     image: mysql:8.0
-    container_name: piku-prod-mysql
-    ports:
-      - "${DB_PORT:-9914}:3306"
-    restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: ${PROD_DB_PASSWORD:-1234}
       MYSQL_DATABASE: piku_prod
+    ports:
+      - "9914:3306"
     volumes:
-      - piku-data:/var/lib/mysql
+      - mysql-data:/var/lib/mysql
+    restart: unless-stopped
+
+  redis:
+    image: redis:latest
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    restart: unless-stopped
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD}
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "9001:9001"
+    volumes:
+      - type: bind
+        source: ./minio-data
+        target: /data
+        bind:
+          create_host_path: false
+    restart: unless-stopped
 
 volumes:
-  piku-data:
+  mysql-data:
+    external: true
+    name: piku-back_piku-data
+  redis-data:
+    external: true
+    name: piku-back_redis-data
+  app-logs:

@@ -37,15 +37,17 @@ out/
 .vscode/
 
 .env
+.env.*
+!.env.sample
 .uploads
 logs
 
 uploads
 
 **/*.json
-!firebase-json-key.json
 
 minio-data
+dev-minio-data/
 
 report
 
@@ -54,3 +56,10 @@ report
 docs/tasks/
 docs/superpowers/
 .worktrees/
+
+# Local credentials
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks

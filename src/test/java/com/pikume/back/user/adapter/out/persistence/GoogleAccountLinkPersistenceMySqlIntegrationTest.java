@@ -7,14 +7,14 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
-import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
-import org.springframework.boot.test.autoconfigure.orm.jpa.TestEntityManager;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import jakarta.persistence.EntityManager;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.containers.MySQLContainer;
+import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
@@ -36,7 +36,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class GoogleAccountLinkPersistenceMySqlIntegrationTest {
 
 	@Container
-	private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4")
+	private static final MySQLContainer MYSQL = new MySQLContainer("mysql:8.4")
 			.withDatabaseName("google_account_link_test")
 			.withUsername("test")
 			.withPassword("test");
@@ -52,7 +52,7 @@ class GoogleAccountLinkPersistenceMySqlIntegrationTest {
 	}
 
 	@Autowired
-	private TestEntityManager entityManager;
+	private EntityManager entityManager;
 
 	@Autowired
 	private GoogleAccountLinkStorePort googleAccountLinks;
@@ -66,9 +66,9 @@ class GoogleAccountLinkPersistenceMySqlIntegrationTest {
 		assertThat(jdbcTemplate.queryForObject(
 				"SELECT COUNT(*) FROM flyway_schema_history WHERE version = '16' AND success = 1",
 				Integer.class)).isEqualTo(1);
-		User first = entityManager.persistAndFlush(
+		User first = persistAndFlush(
 				new User("first-link@example.com", null, "first-link", 1L));
-		User second = entityManager.persistAndFlush(
+		User second = persistAndFlush(
 				new User("second-link@example.com", null, "second-link", 1L));
 		googleAccountLinks.insert(new GoogleAccountLink(first.getId(), "GoogleSubA", "first@example.com"));
 		googleAccountLinks.insert(new GoogleAccountLink(second.getId(), "googlesuba", "second@example.com"));
@@ -92,7 +92,7 @@ class GoogleAccountLinkPersistenceMySqlIntegrationTest {
 	void storesCreatedAndUpdatedTimes() throws InterruptedException {
 		User user = new User("google-link@example.com", null, "google-link-user", 1L);
 		user.markOnboardingRequired();
-		user = entityManager.persistAndFlush(user);
+		user = persistAndFlush(user);
 		GoogleAccountLink link = new GoogleAccountLink(user.getId(), "google-sub", "first@example.com");
 
 		googleAccountLinks.insert(link);
@@ -119,4 +119,10 @@ class GoogleAccountLinkPersistenceMySqlIntegrationTest {
 		assertThat(jdbcTemplate.queryForObject(
 				"SELECT COUNT(*) FROM user_agreements WHERE user_id = ?", Integer.class, user.getId())).isZero();
 	}
+	private <T> T persistAndFlush(T entity) {
+		entityManager.persist(entity);
+		entityManager.flush();
+		return entity;
+	}
+
 }

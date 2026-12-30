@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.testcontainers.containers.MySQLContainer;
+import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
@@ -29,7 +29,7 @@ class GoogleAuthFoundationMigrationIntegrationTest {
 	private static final String SECOND_USER_ID = "google-migration-user-2";
 
 	@Container
-	private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4")
+	private static final MySQLContainer MYSQL = new MySQLContainer("mysql:8.4")
 			.withDatabaseName("google_auth_migration_test")
 			.withUsername("test")
 			.withPassword("test");

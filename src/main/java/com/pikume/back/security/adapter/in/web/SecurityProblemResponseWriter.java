@@ -1,6 +1,7 @@
 package com.pikume.back.security.adapter.in.web;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import com.pikume.back.global.error.ApiProblemType;
 import com.pikume.back.global.error.ProblemDetailFactory;
 import com.pikume.back.security.adapter.in.web.problem.SecurityProblemType;
@@ -49,6 +50,10 @@ public class SecurityProblemResponseWriter {
 			response.setHeader(HttpHeaders.RETRY_AFTER, "3");
 			response.setHeader("Referrer-Policy", "no-referrer");
 		}
-		objectMapper.writeValue(response.getWriter(), body);
+		try {
+			objectMapper.writeValue(response.getWriter(), body);
+		} catch (JacksonException e) {
+			throw new IOException("Problem Details 응답을 작성할 수 없습니다.", e);
+		}
 	}
 }

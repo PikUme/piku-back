@@ -1,6 +1,6 @@
 package com.pikume.back.user.auth.adapter.in.web;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import com.pikume.back.global.error.ProblemDetailFactory;
 import com.pikume.back.global.exception.ProblemDetailFallbackExceptionResolver;
 import com.pikume.back.user.auth.adapter.out.cache.RedisGoogleAuthenticationStoreAdapter;

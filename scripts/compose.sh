@@ -1,4 +1,6 @@
 #!/bin/sh
+# 개발·모니터링 서비스를 시작하거나 종료할 때 실행한다.
+# 개발 앱은 다시 빌드할 수 있다.
 
 set -eu
 
@@ -7,7 +9,7 @@ cd "$REPOSITORY_ROOT"
 
 usage() {
   cat >&2 <<'EOF'
-usage: scripts/compose.sh <dev|prod|monitor> <up|down|rebuild-app|ps|logs> [options]
+usage: scripts/compose.sh <dev|monitor> <up|down|rebuild-app|ps|logs> [options]
 EOF
 }
 
@@ -21,7 +23,7 @@ action=$2
 shift 2
 
 case "$environment" in
-  dev | prod | monitor)
+  dev | monitor)
     ;;
   *)
     usage
@@ -34,12 +36,6 @@ run_compose() {
     dev)
       docker compose \
         -f docker-compose.dev.yml \
-        -f docker-compose.infra.yml \
-        "$@"
-      ;;
-    prod)
-      docker compose \
-        -f docker-compose.prod.yml \
         -f docker-compose.infra.yml \
         "$@"
       ;;
@@ -71,7 +67,7 @@ case "$action" in
     ;;
   rebuild-app)
     if [ "$environment" = "monitor" ]; then
-      printf 'rebuild-app is only available for dev or prod\n' >&2
+      printf 'rebuild-app is only available for dev\n' >&2
       exit 2
     fi
     run_compose up -d --build --no-deps "$@" app

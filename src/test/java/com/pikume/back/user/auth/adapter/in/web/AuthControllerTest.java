@@ -1,6 +1,6 @@
 package com.pikume.back.user.auth.adapter.in.web;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -521,7 +521,12 @@ class AuthControllerTest {
 	}
 
 	private SignupRequest signupRequest(String email, String password, String nickname, Long fixedCharacterId) {
-		SignupRequest request = new SignupRequest(email, password, nickname, fixedCharacterId, "signup-proof-token");
+		SignupRequest request = new SignupRequest();
+		request.setEmail(email);
+		request.setPassword(password);
+		request.setNickname(nickname);
+		request.setFixedCharacterId(fixedCharacterId);
+		request.setEmailVerificationToken("signup-proof-token");
 		request.setAgreements(objectMapper.createObjectNode().put("terms", true).put("privacy", true));
 		return request;
 	}
