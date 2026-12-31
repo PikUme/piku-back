@@ -175,6 +175,7 @@ class AuthSessionSecurityIntegrationTest {
 				: "{\"email\":\"registered@example.com\"}";
 
 		mockMvc.perform(post(path)
+						.header("Device-Id", "test-device")
 						.contentType(MediaType.APPLICATION_JSON)
 						.accept(MediaType.APPLICATION_JSON)
 						.content(body))

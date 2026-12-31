@@ -43,8 +43,7 @@ class UserLoginServiceTest {
 
 		assertThat(result.accessToken()).isEqualTo("access");
 		assertThat(result.userInfo().nickname()).isEqualTo("pikume");
-		then(sessions).should().storeSession(new RefreshSessionPort.RefreshSession(
-				"user-1-device-1", "refresh", "user-1"));
+		then(sessions).should().startSession("user-1", "device-1", "refresh");
 	}
 
 	@Test

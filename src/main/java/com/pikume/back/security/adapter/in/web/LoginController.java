@@ -127,6 +127,7 @@ public class LoginController {
 		}
 		return ResponseEntity.ok()
 				.header(HttpHeaders.AUTHORIZATION, AuthWebConstants.BEARER_PREFIX + reissueResult.accessToken())
+				.header(HttpHeaders.SET_COOKIE, newRefreshCookie(reissueResult.refreshToken(), reissueResult.refreshTokenExpiresIn()).toString())
 				.body(new MessageResponse("토큰 재발급 성공"));
 	}
 
@@ -167,9 +168,13 @@ public class LoginController {
 	}
 
 	private ResponseCookie newRefreshCookie(String refreshToken) {
+		return newRefreshCookie(refreshToken, UserTokenSettings.REFRESH_TOKEN_EXPIRATION_MILLIS / 1000L);
+	}
+
+	private ResponseCookie newRefreshCookie(String refreshToken, long expiresIn) {
 		return ResponseCookie.from(AuthWebConstants.REFRESH_TOKEN_COOKIE, refreshToken)
 				.httpOnly(true).secure(true).path("/")
-				.maxAge(UserTokenSettings.REFRESH_TOKEN_EXPIRATION_MILLIS / 1000L).sameSite("Lax")
+				.maxAge(expiresIn).sameSite("Lax")
 				.build();
 	}
 

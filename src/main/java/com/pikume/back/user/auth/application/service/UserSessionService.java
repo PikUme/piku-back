@@ -5,69 +5,52 @@ import com.pikume.back.user.auth.application.port.in.LogoutUseCase;
 import com.pikume.back.user.auth.application.port.in.ReissueSessionUseCase;
 import com.pikume.back.user.auth.application.port.out.AuthenticationTokenPort;
 import com.pikume.back.user.auth.application.port.out.RefreshSessionPort;
-import com.pikume.back.user.auth.application.port.out.RevokeDevicePushTokenPort;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.util.StringUtils;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
-public class UserSessionService implements ReissueSessionUseCase, LogoutUseCase {
+class UserSessionService implements ReissueSessionUseCase, LogoutUseCase {
 
 	private final AuthenticationTokenPort authenticationTokenPort;
 	private final RefreshSessionPort refreshSessionPort;
-	private final RevokeDevicePushTokenPort revokeDevicePushTokenPort;
+	private final DevicePushTokenCleanupService pushTokenCleanup;
 
 	@Override
-	@Transactional
-	public String reissueAccessToken(String refreshToken) {
-		RefreshSessionPort.RefreshSession session = validSession(refreshToken);
-		return session == null ? null : authenticationTokenPort.generateAccessToken(session.userId());
-	}
-
-	@Override
-	@Transactional
+	@Transactional(isolation = Isolation.READ_COMMITTED)
 	public ReissueSessionResult reissueSession(String refreshToken) {
-		String accessToken = reissueAccessToken(refreshToken);
-		return accessToken == null ? null : new ReissueSessionResult(
-				accessToken, refreshToken,
-				authenticationTokenPort.accessTokenExpiresInSeconds(),
-				authenticationTokenPort.refreshTokenExpiresInSeconds());
+		if (!StringUtils.hasText(refreshToken)) return null;
+		String nextToken = authenticationTokenPort.generateRefreshToken();
+		var rotation = refreshSessionPort.rotate(refreshToken, nextToken).orElse(null);
+		if (rotation == null) return null;
+		return new ReissueSessionResult(authenticationTokenPort.generateAccessToken(rotation.userId()), nextToken,
+				authenticationTokenPort.accessTokenExpiresInSeconds(), rotation.expiresInSeconds());
 	}
 
 	@Override
-	@Transactional
 	public void logout(String userId, String deviceId) {
-		if (StringUtils.hasText(userId) && StringUtils.hasText(deviceId)) {
-			revokeDevicePushTokenPort.revokeDevicePushToken(userId, deviceId);
-		}
-		refreshSessionPort.removeSession(userId + "-" + deviceId);
+		if (!StringUtils.hasText(userId) || !StringUtils.hasText(deviceId)) return;
+		refreshSessionPort.revokeDevice(userId, deviceId);
+		cleanPushToken(userId, deviceId);
 	}
 
 	@Override
-	@Transactional
 	public void logoutWithRefreshToken(String refreshToken, String deviceId) {
 		if (!StringUtils.hasText(refreshToken)) return;
-		RefreshSessionPort.RefreshSession session = refreshSessionPort.loadSessionByRefreshToken(refreshToken).orElse(null);
-		if (session != null && StringUtils.hasText(deviceId)
-				&& session.key().equals(session.userId() + "-" + deviceId)) {
-			revokeDevicePushTokenPort.revokeDevicePushToken(session.userId(), deviceId);
-		}
-		refreshSessionPort.removeSessionByRefreshToken(refreshToken);
+		refreshSessionPort.revokeByToken(refreshToken, deviceId)
+				.ifPresent(session -> cleanPushToken(session.userId(), session.deviceId()));
 	}
 
-	private RefreshSessionPort.RefreshSession validSession(String refreshToken) {
-		if (!StringUtils.hasText(refreshToken)) return null;
-		if (!authenticationTokenPort.isTokenValid(refreshToken)) {
-			refreshSessionPort.removeSessionByRefreshToken(refreshToken);
-			return null;
+	private void cleanPushToken(String userId, String deviceId) {
+		try {
+			pushTokenCleanup.clean(userId, deviceId);
+		} catch (RuntimeException exception) {
+			log.warn("event=logout_push_cleanup outcome=failed errorType={}", exception.getClass().getSimpleName());
 		}
-		RefreshSessionPort.RefreshSession session = refreshSessionPort.loadSessionByRefreshToken(refreshToken).orElse(null);
-		if (session == null || !StringUtils.hasText(session.userId())) {
-			if (session != null) refreshSessionPort.removeSessionByRefreshToken(refreshToken);
-			return null;
-		}
-		return session;
 	}
 }

@@ -37,19 +37,6 @@ public class JwtTokenProvider {
 				.compact();
 	}
 
-	public String generateRefreshToken() {
-		log.debug("event=refresh_token_generation_requested");
-
-		Date now = new Date();
-		Date expiry = new Date(now.getTime() + UserTokenSettings.REFRESH_TOKEN_EXPIRATION_MILLIS);
-
-		log.debug("event=refresh_token_generated expiresAt={}", expiry);
-		return Jwts.builder()
-				.expiration(expiry)
-				.signWith(signingKey())
-				.compact();
-	}
-
 	public String getUserIdFromToken(String token) {
 		token = cleanToken(token);
 		log.debug("event=jwt_subject_parse_requested");

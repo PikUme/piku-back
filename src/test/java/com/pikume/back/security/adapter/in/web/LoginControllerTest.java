@@ -178,11 +178,14 @@ class LoginControllerTest {
 	void reissueReturnsMessageResponseWhenSuccessful() throws Exception {
 		given(cookieUtils.getCookieValue(any(), anyString())).willReturn("valid-refresh-token");
 		given(reissueSessionUseCase.reissueSession("valid-refresh-token"))
-				.willReturn(new ReissueSessionResult("new-access-token", "valid-refresh-token", 1800L, 604800L));
+				.willReturn(new ReissueSessionResult("new-access-token", "rotated-refresh-token", 1800L, 42L));
 
 		mockMvc.perform(post("/api/auth/reissue"))
 				.andExpect(status().isOk())
 				.andExpect(header().string("Authorization", "Bearer new-access-token"))
+				.andExpect(header().string("Set-Cookie", containsString("rn=rotated-refresh-token")))
+				.andExpect(header().string("Set-Cookie", containsString("Max-Age=42")))
+				.andExpect(header().string("Set-Cookie", containsString("SameSite=Lax")))
 				.andExpect(jsonPath("$.message").value("토큰 재발급 성공"));
 
 		then(reissueSessionUseCase).should().reissueSession("valid-refresh-token");

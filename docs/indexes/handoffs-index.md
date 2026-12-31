@@ -16,3 +16,4 @@
 - [Anonymous Diary Frontend Handoff](../handoffs/anonymous-diary-frontend-handoff.md): 익명 일기 공개 타입 추가에 따른 프론트/모바일 변경 계약
 - [Backend Client Handoff Policy](../handoffs/backend-client-handoff-policy.md): 프론트/모바일 전달 문서 작성 기준
 - [Feed Sort Mode Handoff](../handoffs/feed-sort-mode-handoff.md): 피드 `sort` 파라미터와 cursor reset 요구사항
+- [User Session Authentication Handoff](../handoffs/user-session-authentication-handoff.md): 사용자 로그인과 갱신·로그아웃 연동 계약

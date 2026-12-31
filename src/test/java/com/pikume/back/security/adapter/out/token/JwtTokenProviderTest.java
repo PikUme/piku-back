@@ -58,7 +58,10 @@ class JwtTokenProviderTest {
 	@DisplayName("사용자 ID가 없는 Refresh Token은 사용자 인증 토큰으로 사용할 수 없다")
 	void rejectsRefreshTokenWithoutUserId() {
 		long earliestExpiration = Instant.now().plusMillis(UserTokenSettings.REFRESH_TOKEN_EXPIRATION_MILLIS).getEpochSecond();
-		String refreshToken = jwtTokenProvider.generateRefreshToken();
+		String refreshToken = Jwts.builder()
+				.expiration(Date.from(Instant.now().plusMillis(UserTokenSettings.REFRESH_TOKEN_EXPIRATION_MILLIS)))
+				.signWith(signingKey())
+				.compact();
 		long latestExpiration = Instant.now().plusMillis(UserTokenSettings.REFRESH_TOKEN_EXPIRATION_MILLIS).getEpochSecond();
 
 		assertThat(jwtTokenProvider.validateToken(refreshToken)).isTrue();
