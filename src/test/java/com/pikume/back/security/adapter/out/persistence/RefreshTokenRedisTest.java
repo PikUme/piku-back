@@ -15,6 +15,8 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -64,7 +66,6 @@ class RefreshTokenRedisTest {
 		assertThat(rotate("e", "g")).isPresent();
 		assertThat(rotate("b", "h")).isPresent();
 		assertThat(rotate("c", "i")).isPresent();
-		assertThat(redis.keys("user-refresh:v2:*")).noneMatch(key -> key.contains(token("a")));
 	}
 
 	@Test
@@ -105,6 +106,39 @@ class RefreshTokenRedisTest {
 		assertThat(rotate("fresh", "next")).isPresent();
 		assertThat(sessions.revokeByToken(token("fresh"), null)).isPresent();
 		assertThat(redis.keys("user-refresh:v2:*")).isEmpty();
+	}
+
+	@Test
+	void storesOnlyCurrentAndPreviousSha256HashesWithoutRawTokens() throws Exception {
+		start("user", "phone", "sid", "a");
+		assertThat(rotate("a", "b")).isPresent();
+		assertThat(rotate("b", "c")).isPresent();
+
+		String oldHash = sha256(token("a"));
+		String previousHash = sha256(token("b"));
+		String currentHash = sha256(token("c"));
+		var keys = redis.keys("user-refresh:v2:*");
+		assertThat(keys).hasSize(3)
+				.contains("user-refresh:v2:{sessions}:token:" + previousHash,
+						"user-refresh:v2:{sessions}:token:" + currentHash);
+		String activeKey = keys.stream().filter(key -> key.contains(":active:")).findFirst().orElseThrow();
+		String active = redis.opsForValue().get(activeKey);
+		assertThat(active.split("\\|", -1)).hasSize(3)
+				.endsWith(currentHash, previousHash);
+
+		var values = redis.opsForValue().multiGet(keys);
+		assertThat(values).isNotNull().doesNotContainNull();
+		for (String raw : List.of(token("a"), token("b"), token("c"))) {
+			assertThat(keys).noneMatch(key -> key.contains(raw));
+			assertThat(values).noneMatch(value -> value.contains(raw));
+		}
+		assertThat(keys).noneMatch(key -> key.contains(oldHash));
+		assertThat(values).noneMatch(value -> value.contains(oldHash));
+	}
+
+	private static String sha256(String value) throws Exception {
+		return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+				.digest(value.getBytes(StandardCharsets.US_ASCII)));
 	}
 
 	@Test

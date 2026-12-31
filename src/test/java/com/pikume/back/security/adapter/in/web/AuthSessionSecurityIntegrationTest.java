@@ -37,6 +37,7 @@ import org.springframework.web.cors.CorsConfigurationSource;
 
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.StreamSupport;
 import java.time.LocalDateTime;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -44,6 +45,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -92,6 +94,31 @@ class AuthSessionSecurityIntegrationTest {
 
 	@Autowired
 	private CorsConfigurationSource corsConfigurationSource;
+
+	@Test
+	@DisplayName("웹과 모바일 로그인은 입력 가능한 필수 Device-Id 헤더를 명세한다")
+	void loginDocumentsRequiredDeviceHeader() throws Exception {
+		String response = mockMvc.perform(get("/v3/api-docs").with(user("openapi-docs")))
+				.andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+		var document = objectMapper.readTree(response);
+
+		for (String path : new String[] {"/api/auth/login", "/api/mobile/auth/login"}) {
+			var parameters = document.path("paths").path(path).path("post").path("parameters");
+			assertThat(parameters.isArray()).as("%s parameters", path).isTrue();
+			var headers = StreamSupport.stream(parameters.spliterator(), false)
+					.filter(parameter -> AuthWebConstants.DEVICE_ID_HEADER.equals(parameter.path("name").asText())
+							&& "header".equals(parameter.path("in").asText()))
+					.toList();
+			assertThat(headers).as("%s Device-Id header", path).hasSize(1);
+			var header = headers.get(0);
+			assertThat(header.path("required").asBoolean()).isTrue();
+			var schema = header.path("schema");
+			assertThat(schema.path("type").asText()).isEqualTo("string");
+			assertThat(schema.path("minLength").asInt()).isEqualTo(1);
+			assertThat(schema.path("maxLength").asInt()).isEqualTo(255);
+			assertThat(schema.path("pattern").asText()).isEqualTo(".*\\S.*");
+		}
+	}
 
 	@Test
 	@DisplayName("GET /api/auth/me는 토큰이 없으면 Problem Details 401을 반환한다")
