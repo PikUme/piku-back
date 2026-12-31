@@ -17,7 +17,7 @@ class LocalPushTokenAdapterTest {
 		assertThatCode(() -> {
 			adapter.registerPushToken("user-id", "token-1", "device-1");
 			adapter.revokePushToken("token-1");
-			adapter.revokePushTokenForDevice("user-id", "device-1");
+			adapter.revokeDevicePushRegistrations(adapter.findDevicePushRegistrations("user-id", "device-1"));
 		}).doesNotThrowAnyException();
 
 		assertThat(adapter.loadPushDeliveryTokens("user-id")).isEmpty();

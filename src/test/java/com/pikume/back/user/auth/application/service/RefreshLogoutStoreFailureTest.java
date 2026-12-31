@@ -14,6 +14,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.util.Base64;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -41,12 +42,14 @@ class RefreshLogoutStoreFailureTest {
 			var sessions = mock(RefreshSessionPort.class, delegatesTo(real));
 			doThrow(new RefreshSessionStoreUnavailableException()).when(sessions).hasActiveSession("user", "phone");
 			var push = mock(RevokeDevicePushTokenPort.class);
+			when(push.findDevicePushRegistrations("user", "phone")).thenReturn(List.of(1L));
 			var service = new UserSessionService(mock(AuthenticationTokenPort.class), sessions, push,
 					mock(QueryUserIdentityUseCase.class));
 
 			assertThatThrownBy(() -> service.logoutWithRefreshToken(old, "phone"))
 					.isInstanceOf(RefreshSessionStoreUnavailableException.class);
-			verifyNoInteractions(push);
+			verify(push).findDevicePushRegistrations("user", "phone");
+			verify(push, never()).revokeDevicePushRegistrations(anyList());
 			assertThat(real.rotate(old, token(2))).isEmpty();
 		} finally {
 			factory.destroy();

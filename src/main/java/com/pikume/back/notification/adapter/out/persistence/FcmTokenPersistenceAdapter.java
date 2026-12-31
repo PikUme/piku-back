@@ -4,21 +4,22 @@ import com.pikume.back.notification.application.port.out.LoadPushDeliveryTokensP
 import com.pikume.back.notification.application.port.out.RegisterPushTokenPort;
 import com.pikume.back.notification.application.port.out.RevokePushTokenPort;
 import com.pikume.back.notification.domain.FcmToken;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.hibernate.NonUniqueResultException;
 import org.springframework.context.annotation.Profile;
-import org.springframework.dao.IncorrectResultSizeDataAccessException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 @Component
 @Profile("prod")
-@RequiredArgsConstructor
 @Slf4j
 public class FcmTokenPersistenceAdapter implements
 		LoadPushDeliveryTokensPort,
@@ -26,6 +27,14 @@ public class FcmTokenPersistenceAdapter implements
 		RevokePushTokenPort {
 
 	private final FcmTokenJpaRepository fcmTokenJpaRepository;
+	private final TransactionTemplate registrationTransaction;
+
+	public FcmTokenPersistenceAdapter(FcmTokenJpaRepository repository, PlatformTransactionManager transactions) {
+		this.fcmTokenJpaRepository = repository;
+		this.registrationTransaction = new TransactionTemplate(transactions);
+		this.registrationTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+		this.registrationTransaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+	}
 
 	@Override
 	public Set<String> loadPushDeliveryTokens(String userId) {
@@ -35,14 +44,17 @@ public class FcmTokenPersistenceAdapter implements
 	}
 
 	@Override
-	@Transactional
 	public void registerPushToken(String userId, String token, String deviceId) {
-		try {
-			fcmTokenJpaRepository.findByUserIdAndDeviceId(userId, deviceId).ifPresentOrElse(
-					existing -> existing.updateToken(token),
-					() -> fcmTokenJpaRepository.save(new FcmToken(userId, token, deviceId)));
-		} catch (IncorrectResultSizeDataAccessException | NonUniqueResultException e) {
-			log.error("event=fcm_token_duplicate_detected userId={}", userId);
+		for (int attempt = 1; ; attempt++) {
+			try {
+				registrationTransaction.executeWithoutResult(status -> {
+					FcmToken registration = fcmTokenJpaRepository.saveAndFlush(new FcmToken(userId, token, deviceId));
+					fcmTokenJpaRepository.deleteOtherRegistrations(userId, deviceId, registration.getId());
+				});
+				return;
+			} catch (PessimisticLockingFailureException exception) {
+				if (attempt >= 3) throw exception;
+			}
 		}
 	}
 
@@ -55,8 +67,13 @@ public class FcmTokenPersistenceAdapter implements
 
 	@Override
 	@Transactional
-	public void revokePushTokenForDevice(String userId, String deviceId) {
-		fcmTokenJpaRepository.deleteByUserIdAndDeviceId(userId, deviceId);
-		log.info("event=fcm_device_token_deleted userId={}", userId);
+	public List<Long> findDevicePushRegistrations(String userId, String deviceId) {
+		return fcmTokenJpaRepository.findRegistrationIds(userId, deviceId);
+	}
+
+	@Override
+	@Transactional
+	public void revokeDevicePushRegistrations(List<Long> ids) {
+		if (!ids.isEmpty()) fcmTokenJpaRepository.deleteRegistrations(ids);
 	}
 }

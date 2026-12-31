@@ -9,6 +9,7 @@ import com.pikume.back.user.auth.application.exception.RefreshSessionStoreUnavai
 import org.junit.jupiter.api.Test;
 
 import java.util.Optional;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.BDDMockito.given;
@@ -56,11 +57,12 @@ class UserSessionServiceTest {
 	@Test
 	void cleanupFailureDoesNotUndoLogout() {
 		given(sessions.revokeByToken("old", null)).willReturn(Optional.of(new RefreshSessionPort.RevokedSession("user", "phone")));
-		doThrow(new IllegalStateException()).when(push).revokeDevicePushToken("user", "phone");
+		given(push.findDevicePushRegistrations("user", "phone")).willReturn(List.of(1L));
+		doThrow(new IllegalStateException()).when(push).revokeDevicePushRegistrations(List.of(1L));
 
 		service.logoutWithRefreshToken("old", null);
 
-		then(push).should().revokeDevicePushToken("user", "phone");
+		then(push).should().revokeDevicePushRegistrations(List.of(1L));
 	}
 
 	@Test
@@ -71,22 +73,24 @@ class UserSessionServiceTest {
 	@Test
 	void redisFailureDuringPushCleanupPropagatesAfterRevocation() {
 		given(sessions.revokeByToken("old", "phone")).willReturn(Optional.of(new RefreshSessionPort.RevokedSession("user", "phone")));
+		given(push.findDevicePushRegistrations("user", "phone")).willReturn(List.of(1L));
 		doThrow(new RefreshSessionStoreUnavailableException()).when(sessions).hasActiveSession("user", "phone");
 
 		org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.logoutWithRefreshToken("old", "phone"))
 				.isInstanceOf(RefreshSessionStoreUnavailableException.class);
 		then(sessions).should().revokeByToken("old", "phone");
-		verifyNoInteractions(push);
+		then(push).should(never()).revokeDevicePushRegistrations(anyList());
 	}
 
 	@Test
 	void reloginSkipsPushRevocation() {
 		given(sessions.revokeByToken("old", "phone")).willReturn(Optional.of(new RefreshSessionPort.RevokedSession("user", "phone")));
+		given(push.findDevicePushRegistrations("user", "phone")).willReturn(List.of(1L));
 		given(sessions.hasActiveSession("user", "phone")).willReturn(true);
 
 		service.logoutWithRefreshToken("old", "phone");
 
-		verifyNoInteractions(push);
+		then(push).should(never()).revokeDevicePushRegistrations(anyList());
 	}
 
 }

@@ -1,15 +1,14 @@
 package com.pikume.back.notification.domain;
 
 import jakarta.persistence.*;
-import lombok.AllArgsConstructor;
+import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 @Table(name = "FCM")
 @Entity
 @Getter
-@NoArgsConstructor
-@AllArgsConstructor
+@NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class FcmToken {
 
 	@Id
@@ -26,9 +25,5 @@ public class FcmToken {
 		this.userId = userId;
 		this.token = token;
 		this.deviceId = deviceId;
-	}
-
-	public void updateToken(String newToken) {
-		this.token = newToken;
 	}
 }

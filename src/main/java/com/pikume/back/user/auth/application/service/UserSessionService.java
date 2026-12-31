@@ -12,6 +12,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import java.util.List;
+
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -47,9 +49,16 @@ class UserSessionService implements ReissueSessionUseCase, LogoutUseCase {
 	}
 
 	private void cleanPushToken(String userId, String deviceId) {
-		if (refreshSessionPort.hasActiveSession(userId, deviceId)) return;
+		List<Long> registrations;
 		try {
-			revokeDevicePushTokenPort.revokeDevicePushToken(userId, deviceId);
+			registrations = revokeDevicePushTokenPort.findDevicePushRegistrations(userId, deviceId);
+		} catch (RuntimeException exception) {
+			log.warn("event=logout_push_cleanup outcome=failed errorType={}", exception.getClass().getSimpleName());
+			return;
+		}
+		if (registrations.isEmpty() || refreshSessionPort.hasActiveSession(userId, deviceId)) return;
+		try {
+			revokeDevicePushTokenPort.revokeDevicePushRegistrations(registrations);
 		} catch (RuntimeException exception) {
 			log.warn("event=logout_push_cleanup outcome=failed errorType={}", exception.getClass().getSimpleName());
 		}
