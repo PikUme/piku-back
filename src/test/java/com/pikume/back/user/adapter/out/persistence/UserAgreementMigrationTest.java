@@ -1,5 +1,7 @@
 package com.pikume.back.user.adapter.out.persistence;
 
+import com.pikume.back.fixture.AgreementTestImages;
+
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.MigrationVersion;
 import org.junit.jupiter.api.BeforeEach;
@@ -8,12 +10,17 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.jdbc.datasource.init.ScriptUtils;
 import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import javax.sql.DataSource;
+import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.util.Map;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -24,7 +31,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class UserAgreementMigrationTest {
 
 	@Container
-	private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4")
+	private static final MySQLContainer<?> MYSQL = new MySQLContainer<>(AgreementTestImages.MYSQL)
 			.withDatabaseName("pikume")
 			.withUsername("pikume")
 			.withPassword("pikume");
@@ -90,6 +97,119 @@ class UserAgreementMigrationTest {
 				.containsExactly("2025-07-24", "2026-01-01");
 		assertThat(agreementCount("legacy-user-a")).isEqualTo(3);
 		assertThat(acceptedAt("legacy-user-a", "TERMS", "2025-07-24")).isEqualTo(firstCreatedAt);
+	}
+
+	@Test
+	@DisplayName("운영 점검 SQL은 이관과 재기동을 검증하고 구버전 쓰기 및 이력 변경을 탐지한다")
+	void verifiesDeploymentAndDetectsLegacyWritesAndChangedHistory() throws SQLException, java.io.IOException {
+		Timestamp createdAt = Timestamp.valueOf("2022-08-09 10:11:12.123456");
+		insertUser("legacy-user", "legacy@example.com", "legacy", "hash", createdAt, null);
+		insertUser("deleted-user", "deleted@example.com", "deleted", "hash", createdAt, createdAt);
+		insertUser("undated-user", "undated@example.com", "undated", "hash", null, null);
+
+		try (var connection = dataSource.getConnection()) {
+			var session = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
+			runScript(connection, "capture-users.sql");
+			migrateToLatest();
+			assertThat(violations(session, "verify-backfill.sql")).isEmpty();
+			runScript(connection, "capture-history.sql");
+			assertThat(violations(session, "verify-history.sql")).isEmpty();
+			assertCounts(session, "history-counts.sql", 2, 2, 2, 2);
+
+			var history = jdbcTemplate.queryForList("SELECT * FROM flyway_schema_history ORDER BY installed_rank");
+			assertThat(Flyway.configure().dataSource(dataSource).load().migrate().migrationsExecuted).isZero();
+			assertThat(jdbcTemplate.queryForList("SELECT * FROM flyway_schema_history ORDER BY installed_rank"))
+					.isEqualTo(history);
+			assertThat(violations(session, "verify-history.sql")).isEmpty();
+
+			// New consent is collected after the first deployment and before rollback.
+			insertUser("new-user", "new-user@example.com", "new-user", "hash", createdAt, null);
+			Timestamp acceptedAt = Timestamp.valueOf("2026-01-01 00:00:00.123456");
+			insertAgreement("new-user", "TERMS", "2025-07-24", acceptedAt);
+			insertAgreement("new-user", "PRIVACY", "2025-07-24", acceptedAt);
+			assertThat(violations(session, "verify-history.sql")).isEmpty();
+			assertCounts(session, "history-counts.sql", 2, 2, 2, 4);
+			runScript(connection, "capture-restart-history.sql");
+			assertCounts(session, "restart-counts.sql", 4, 4, 4, 4);
+			assertThat(Flyway.configure().dataSource(dataSource).load().migrate().migrationsExecuted).isZero();
+			assertThat(violations(session, "verify-restart-history.sql")).isEmpty();
+			jdbcTemplate.update("UPDATE user_agreements SET accepted_at = ? WHERE user_id = ?",
+					Timestamp.valueOf("2026-01-02 00:00:00"), "new-user");
+			assertThat(violations(session, "verify-restart-history.sql")).containsExactly(
+					Map.of("user_id", "new-user", "violation", "changed_or_missing_restart_history"),
+					Map.of("user_id", "new-user", "violation", "changed_or_missing_restart_history"));
+			assertCounts(session, "restart-counts.sql", 4, 4, 2, 4);
+			jdbcTemplate.update("UPDATE user_agreements SET accepted_at = ? WHERE user_id = ?", acceptedAt, "new-user");
+			// MySQL's default collation is case-insensitive. The audit must compare exact keys.
+			jdbcTemplate.update("UPDATE user_agreements SET agreement_type = 'terms' WHERE user_id = ? AND agreement_type = 'TERMS'", "legacy-user");
+			assertThat(violations(session, "verify-history.sql")).contains(
+					Map.of("user_id", "legacy-user", "violation", "changed_or_missing_history"),
+					Map.of("user_id", "legacy-user", "violation", "missing_or_inconsistent_required_pair"));
+			assertThat(violations(session, "verify-restart-history.sql")).contains(
+					Map.of("user_id", "legacy-user", "violation", "changed_or_missing_restart_history"));
+			jdbcTemplate.update("UPDATE user_agreements SET agreement_type = 'TERMS' WHERE user_id = ? AND BINARY agreement_type = BINARY 'terms'", "legacy-user");
+			assertThat(violations(session, "verify-restart-history.sql")).isEmpty();
+
+			// A separate signup occurs after the restart checkpoint.
+			insertUser("post-restart-user", "post-restart@example.com", "post-restart", "hash", createdAt, null);
+			Timestamp postRestartAcceptedAt = Timestamp.valueOf("2026-01-03 00:00:00.654321");
+			insertAgreement("post-restart-user", "TERMS", "2025-07-24", postRestartAcceptedAt);
+			insertAgreement("post-restart-user", "PRIVACY", "2025-07-24", postRestartAcceptedAt);
+			assertAgreementPair("post-restart-user", postRestartAcceptedAt);
+			assertThat(violations(session, "verify-history.sql")).isEmpty();
+			assertThat(violations(session, "verify-restart-history.sql")).isEmpty();
+			assertCounts(session, "restart-counts.sql", 4, 4, 4, 6);
+
+			runScript(connection, "capture-rollback-history.sql");
+			assertCounts(session, "rollback-counts.sql", 6, 6, 6, 6);
+			assertThat(violations(session, "verify-rollback-history.sql")).isEmpty();
+			jdbcTemplate.update("UPDATE user_agreements SET accepted_at = ? WHERE user_id = ?",
+					Timestamp.valueOf("2026-01-04 00:00:00"), "post-restart-user");
+			assertThat(violations(session, "verify-history.sql")).isEmpty();
+			assertThat(violations(session, "verify-restart-history.sql")).isEmpty();
+			assertCounts(session, "restart-counts.sql", 4, 4, 4, 6);
+			assertThat(violations(session, "verify-rollback-history.sql")).containsExactly(
+					Map.of("user_id", "post-restart-user", "violation", "changed_or_missing_rollback_history"),
+					Map.of("user_id", "post-restart-user", "violation", "changed_or_missing_rollback_history"));
+			assertCounts(session, "rollback-counts.sql", 6, 6, 4, 6);
+			jdbcTemplate.update("UPDATE user_agreements SET accepted_at = ? WHERE user_id = ?", postRestartAcceptedAt, "post-restart-user");
+			assertThat(violations(session, "verify-rollback-history.sql")).isEmpty();
+			assertCounts(session, "rollback-counts.sql", 6, 6, 6, 6);
+
+			// Simulate an old server creating a user without recording consent.
+			insertUser("old-server-user", "old@example.com", "old", "hash", createdAt, null);
+			assertThat(violations(session, "verify-history.sql")).containsExactly(
+					Map.of("user_id", "old-server-user", "violation", "missing_or_inconsistent_required_pair"));
+			assertThat(agreementCount("old-server-user")).isZero();
+			insertUser("undated-new-user", "new@example.com", "new", "hash", null, null);
+			assertThat(violations(session, "verify-history.sql")).contains(
+					Map.of("user_id", "undated-new-user", "violation", "missing_or_inconsistent_required_pair"));
+
+			// A changed first acceptance must be detected even if the pair is changed together.
+			jdbcTemplate.update("UPDATE user_agreements SET accepted_at = ? WHERE user_id = ?",
+					Timestamp.valueOf("2023-01-01 00:00:00"), "legacy-user");
+			assertThat(violations(session, "verify-history.sql")).contains(
+					Map.of("user_id", "legacy-user", "violation", "changed_or_missing_history"));
+			assertThat(violations(session, "verify-backfill.sql")).contains(
+					Map.of("user_id", "legacy-user", "violation", "missing_or_changed_backfill"));
+		}
+	}
+
+	private void assertCounts(JdbcTemplate session, String filename, long captured, long keys,
+			long timestamps, long current) throws java.io.IOException {
+		var counts = session.queryForMap(java.nio.file.Files.readString(java.nio.file.Path.of("scripts/agreements", filename)));
+		assertThat(((Number) counts.get("captured_rows")).longValue()).isEqualTo(captured);
+		assertThat(((Number) counts.get("preserved_keys")).longValue()).isEqualTo(keys);
+		assertThat(((Number) counts.get("preserved_timestamps")).longValue()).isEqualTo(timestamps);
+		assertThat(((Number) counts.get("current_rows")).longValue()).isEqualTo(current);
+	}
+
+	private void runScript(java.sql.Connection connection, String filename) {
+		ScriptUtils.executeSqlScript(connection, new FileSystemResource("scripts/agreements/" + filename));
+	}
+
+	private List<Map<String, Object>> violations(JdbcTemplate session, String filename) throws java.io.IOException {
+		return session.queryForList(java.nio.file.Files.readString(java.nio.file.Path.of("scripts/agreements", filename)));
 	}
 
 	private void assertAgreementPair(String userId, Timestamp createdAt) {

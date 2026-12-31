@@ -215,12 +215,12 @@ class AuthServiceTest {
 			ArgumentCaptor<UserAgreementAcceptance> acceptance = ArgumentCaptor.forClass(UserAgreementAcceptance.class);
 			then(signUpTransactionPort).should().register(any(User.class), acceptance.capture());
 			List<UserAgreement> records = acceptance.getValue().forUser("user-id");
-			assertThat(acceptance.getValue().acceptedAt()).isBetween(startedAt, finishedAt);
+			assertThat(records.get(0).acceptedAt()).isBetween(startedAt, finishedAt);
 			assertThat(records).extracting(UserAgreement::agreementType)
 					.containsExactly(UserAgreementType.TERMS, UserAgreementType.PRIVACY);
 			assertThat(records).extracting(UserAgreement::agreementVersion).containsOnly("2025-07-24");
 			assertThat(records).extracting(UserAgreement::acceptedAt)
-					.containsExactly(acceptance.getValue().acceptedAt(), acceptance.getValue().acceptedAt());
+					.containsExactly(records.get(0).acceptedAt(), records.get(0).acceptedAt());
 		}
 
 		@Test

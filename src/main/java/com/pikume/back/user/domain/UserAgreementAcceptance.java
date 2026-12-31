@@ -41,10 +41,6 @@ public final class UserAgreementAcceptance {
 				.toList();
 	}
 
-	public LocalDateTime acceptedAt() {
-		return acceptedAt;
-	}
-
 	public List<UserAgreement> forUser(String userId) {
 		Objects.requireNonNull(userId);
 		List<UserAgreement> agreements = new ArrayList<>(acceptedTypes.size());

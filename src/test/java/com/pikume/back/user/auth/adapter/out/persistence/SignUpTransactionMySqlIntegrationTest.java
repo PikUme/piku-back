@@ -1,5 +1,7 @@
 package com.pikume.back.user.auth.adapter.out.persistence;
 
+import com.pikume.back.fixture.AgreementTestImages;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static com.pikume.back.user.domain.UserAgreementAcceptanceFixture.acceptanceAt;
@@ -41,7 +43,7 @@ import java.util.concurrent.TimeUnit;
 class SignUpTransactionMySqlIntegrationTest {
 
 	@Container
-	private static final MySQLContainer MYSQL = new MySQLContainer("mysql:8.0")
+	private static final MySQLContainer MYSQL = new MySQLContainer(AgreementTestImages.MYSQL)
 			.withDatabaseName("email_signup_test")
 			.withUsername("test")
 			.withPassword("test");
@@ -92,7 +94,8 @@ class SignUpTransactionMySqlIntegrationTest {
 
 	@Test
 	void registerWritesBothAgreementsWithTheSameUtcTimestamp() {
-		UserAgreementAcceptance acceptance = acceptanceAt(LocalDateTime.of(2026, 12, 12, 2, 30, 15, 123_000_000));
+		LocalDateTime expectedAcceptedAt = LocalDateTime.of(2026, 12, 12, 2, 30, 15, 123_000_000);
+		UserAgreementAcceptance acceptance = acceptanceAt(expectedAcceptedAt);
 
 		User saved = transactions.register(user("agreement@example.com", "agreement-nickname"), acceptance);
 
@@ -108,7 +111,7 @@ class SignUpTransactionMySqlIntegrationTest {
 
 		assertThat(types).containsExactly("PRIVACY", "TERMS");
 		assertThat(versions).containsOnly("2025-07-24");
-		assertThat(timestamps).containsExactly(acceptance.acceptedAt(), acceptance.acceptedAt());
+		assertThat(timestamps).containsExactly(expectedAcceptedAt, expectedAcceptedAt);
 	}
 
 	@Test
@@ -139,9 +142,10 @@ class SignUpTransactionMySqlIntegrationTest {
 				VALUES (?, 'TERMS', '2024-06-01', ?), (?, 'PRIVACY', '2024-06-01', ?)
 				""", saved.getId(), pastAcceptedAt, saved.getId(), pastAcceptedAt);
 
-		UserAgreementAcceptance firstCurrentAcceptance = acceptanceAt(LocalDateTime.of(2026, 12, 12, 3, 0));
+		LocalDateTime firstCurrentAcceptedAt = LocalDateTime.of(2026, 12, 12, 3, 0);
+		UserAgreementAcceptance firstCurrentAcceptance = acceptanceAt(firstCurrentAcceptedAt);
 		UserAgreementAcceptance repeatedCurrentAcceptance =
-				acceptanceAt(firstCurrentAcceptance.acceptedAt().plusDays(1));
+				acceptanceAt(firstCurrentAcceptedAt.plusDays(1));
 		agreements.recordAgreements(firstCurrentAcceptance.forUser(saved.getId()));
 		agreements.recordAgreements(repeatedCurrentAcceptance.forUser(saved.getId()));
 
@@ -155,14 +159,15 @@ class SignUpTransactionMySqlIntegrationTest {
 		assertThat(jdbcTemplate.queryForList(
 				"SELECT accepted_at FROM user_agreements WHERE user_id = ? ORDER BY agreement_type, agreement_version",
 				LocalDateTime.class, saved.getId()))
-				.containsExactly(pastAcceptedAt, firstCurrentAcceptance.acceptedAt(),
-						pastAcceptedAt, firstCurrentAcceptance.acceptedAt());
+				.containsExactly(pastAcceptedAt, firstCurrentAcceptedAt,
+						pastAcceptedAt, firstCurrentAcceptedAt);
 		assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM user_agreements", Integer.class)).isEqualTo(4);
 	}
 
 	@Test
 	void concurrentDuplicateAgreementWritesKeepOneInitialTimestampPerType() throws Exception {
-		UserAgreementAcceptance firstAcceptance = acceptanceAt(LocalDateTime.of(2026, 12, 12, 3, 30));
+		LocalDateTime firstAcceptedAt = LocalDateTime.of(2026, 12, 12, 3, 30);
+		UserAgreementAcceptance firstAcceptance = acceptanceAt(firstAcceptedAt);
 		User saved = transactions.register(user("concurrent-agreement@example.com", "concurrent-agreement"),
 				firstAcceptance);
 		CountDownLatch start = new CountDownLatch(1);
@@ -170,11 +175,11 @@ class SignUpTransactionMySqlIntegrationTest {
 
 		try {
 			var first = executor.submit(() -> {
-				recordAfter(start, saved.getId(), acceptanceAt(firstAcceptance.acceptedAt().plusDays(1)));
+				recordAfter(start, saved.getId(), acceptanceAt(firstAcceptedAt.plusDays(1)));
 				return null;
 			});
 			var second = executor.submit(() -> {
-				recordAfter(start, saved.getId(), acceptanceAt(firstAcceptance.acceptedAt().plusDays(2)));
+				recordAfter(start, saved.getId(), acceptanceAt(firstAcceptedAt.plusDays(2)));
 				return null;
 			});
 			start.countDown();
@@ -188,7 +193,7 @@ class SignUpTransactionMySqlIntegrationTest {
 				"SELECT COUNT(*) FROM user_agreements WHERE user_id = ?", Integer.class, saved.getId())).isEqualTo(2);
 		assertThat(jdbcTemplate.queryForList(
 				"SELECT accepted_at FROM user_agreements WHERE user_id = ?",
-				LocalDateTime.class, saved.getId())).containsOnly(firstAcceptance.acceptedAt());
+				LocalDateTime.class, saved.getId())).containsOnly(firstAcceptedAt);
 	}
 
 	private void recordAfter(CountDownLatch start, String userId, UserAgreementAcceptance acceptance) throws Exception {

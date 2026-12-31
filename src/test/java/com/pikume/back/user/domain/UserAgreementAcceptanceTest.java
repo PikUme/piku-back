@@ -31,7 +31,6 @@ class UserAgreementAcceptanceTest {
 		UserAgreementAcceptance acceptance = UserAgreementAcceptance.forSignup(true, true, clock);
 		List<UserAgreement> records = acceptance.forUser("user-id");
 
-		assertThat(acceptance.acceptedAt()).isEqualTo(expectedAcceptedAt);
 		assertThat(records).extracting(UserAgreement::userId).containsOnly("user-id");
 		assertThat(records).extracting(UserAgreement::agreementType)
 				.containsExactly(UserAgreementType.TERMS, UserAgreementType.PRIVACY);

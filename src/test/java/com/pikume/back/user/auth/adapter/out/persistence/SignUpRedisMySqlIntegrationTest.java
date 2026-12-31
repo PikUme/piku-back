@@ -1,5 +1,7 @@
 package com.pikume.back.user.auth.adapter.out.persistence;
 
+import com.pikume.back.fixture.AgreementTestImages;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -87,12 +89,12 @@ class SignUpRedisMySqlIntegrationTest {
 	private static final String SIGNUP_TOKEN = "integration-signup-token";
 
 	@Container
-	private static final MySQLContainer MYSQL = new MySQLContainer("mysql:8.0")
+	private static final MySQLContainer MYSQL = new MySQLContainer(AgreementTestImages.MYSQL)
 			.withDatabaseName("email_signup_flow_test")
 			.withUsername("test")
 			.withPassword("test");
 	@Container
-	private static final GenericContainer<?> REDIS = new GenericContainer<>("redis:7.4-alpine").withExposedPorts(6379);
+	private static final GenericContainer<?> REDIS = new GenericContainer<>(AgreementTestImages.REDIS).withExposedPorts(6379);
 
 	private static LettuceConnectionFactory redisConnection;
 	private static StringRedisTemplate redis;

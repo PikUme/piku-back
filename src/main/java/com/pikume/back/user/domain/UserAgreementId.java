@@ -23,21 +23,21 @@ public class UserAgreementId implements Serializable {
 	protected UserAgreementId() {
 	}
 
-	public UserAgreementId(String userId, UserAgreementType agreementType, String agreementVersion) {
+	UserAgreementId(String userId, UserAgreementType agreementType, String agreementVersion) {
 		this.userId = userId;
 		this.agreementType = agreementType;
 		this.agreementVersion = agreementVersion;
 	}
 
-	public String userId() {
+	String userId() {
 		return userId;
 	}
 
-	public UserAgreementType agreementType() {
+	UserAgreementType agreementType() {
 		return agreementType;
 	}
 
-	public String agreementVersion() {
+	String agreementVersion() {
 		return agreementVersion;
 	}
 

@@ -10,7 +10,7 @@ public enum UserAgreementType {
 		this.currentVersion = currentVersion;
 	}
 
-	public String currentVersion() {
+	String currentVersion() {
 		return currentVersion;
 	}
 }

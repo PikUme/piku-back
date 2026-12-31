@@ -1,5 +1,7 @@
 package com.pikume.back.user.auth.adapter.in.web;
 
+import com.pikume.back.fixture.AgreementTestImages;
+
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
@@ -66,13 +68,13 @@ class SignupAgreementsIntegrationTest {
 	private static final String PASSWORD = "abc@123";
 
 	@Container
-	private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4")
+	private static final MySQLContainer<?> MYSQL = new MySQLContainer<>(AgreementTestImages.MYSQL)
 			.withDatabaseName("signup_agreements_test")
 			.withUsername("test")
 			.withPassword("test");
 
 	@Container
-	private static final GenericContainer<?> REDIS = new GenericContainer<>("redis:7.4-alpine")
+	private static final GenericContainer<?> REDIS = new GenericContainer<>(AgreementTestImages.REDIS)
 			.withExposedPorts(6379);
 
 	@DynamicPropertySource

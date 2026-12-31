@@ -19,3 +19,4 @@
 - [Photo WebP Optimization Runbook](../runbooks/photo-webp-optimization-runbook.md): 일기 사진 WebP 최적화 스케줄러 설정, 상태 전이, 운영 확인 절차
 - [운영 Resend REST API 전환 절차서](../runbooks/resend-rest-runbook.md): 발신 도메인과 런타임 설정, 발송 검증, 롤백
 - [User Character ID Migration Runbook](../runbooks/user-character-id-migration-runbook.md): 사용자 avatar 경로를 필수 Character ID 참조로 전환하는 점검 시간, 데이터 검증과 롤백 절차
+- [회원 동의 이력 배포와 복구](../runbooks/user-agreement-migration-runbook.md): 가입 차단, 마이그레이션, 이력 점검과 복구 절차
