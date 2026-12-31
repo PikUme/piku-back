@@ -77,7 +77,7 @@ class RefreshTokenRedisTest {
 		assertThat(sessions.revokeByToken(token("a"), "wrong")).isEmpty();
 		assertThat(sessions.revokeByToken(token("a"), "")).isEmpty();
 		assertThat(sessions.revokeByToken(token("a"), "  ")).isEmpty();
-		assertThat(sessions.revokeByToken(token("a"), null)).isPresent();
+		assertThat(sessions.revokeByToken(token("a"), null)).isEmpty();
 		assertThat(rotate("c", "d")).isPresent();
 		assertThat(sessions.revokeWeb("user", "new", null, token("c"), true)).isPresent();
 		assertThat(rotate("d", "e")).isPresent();

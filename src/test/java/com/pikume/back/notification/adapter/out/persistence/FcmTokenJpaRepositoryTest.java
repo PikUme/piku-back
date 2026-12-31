@@ -16,14 +16,12 @@ class FcmTokenJpaRepositoryTest extends AbstractJpaQueryCountIntegrationTest {
 
 	@Test
 	@DisplayName("userId와 deviceId 조합에 해당하는 FCM 토큰만 삭제한다")
-	void deletesOnlyCapturedRegistrationsForUserAndDevice() {
+	void deleteByUserIdAndDeviceIdDeletesOnlyMatchingUserDevicePair() {
 		fcmTokenJpaRepository.save(new FcmToken("user-a", "token-a", "shared-device"));
 		fcmTokenJpaRepository.save(new FcmToken("user-b", "token-b", "shared-device"));
 		fcmTokenJpaRepository.save(new FcmToken("user-a", "token-c", "other-device"));
 
-		var registrations = fcmTokenJpaRepository.findRegistrationIds("user-a", "shared-device");
-		assertThat(registrations).hasSize(1);
-		fcmTokenJpaRepository.deleteRegistrations(registrations);
+		fcmTokenJpaRepository.deleteByUserIdAndDeviceId("user-a", "shared-device");
 		flushAndClear();
 
 		assertThat(fcmTokenJpaRepository.findAll())

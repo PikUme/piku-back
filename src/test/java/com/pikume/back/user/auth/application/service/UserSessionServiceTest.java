@@ -4,6 +4,8 @@ import com.pikume.back.user.application.dto.UserIdentityView;
 import com.pikume.back.user.application.port.in.QueryUserIdentityUseCase;
 import com.pikume.back.user.auth.application.port.out.AuthenticationTokenPort;
 import com.pikume.back.user.auth.application.port.out.RefreshSessionPort;
+import com.pikume.back.user.auth.application.port.out.RevokeDevicePushTokenPort;
+import com.pikume.back.user.auth.application.exception.RefreshSessionStoreUnavailableException;
 import org.junit.jupiter.api.Test;
 
 import java.util.Optional;
@@ -16,7 +18,7 @@ import static org.mockito.Mockito.*;
 class UserSessionServiceTest {
 	private final AuthenticationTokenPort tokens = mock(AuthenticationTokenPort.class);
 	private final RefreshSessionPort sessions = mock(RefreshSessionPort.class);
-	private final DevicePushTokenCleanupService push = mock(DevicePushTokenCleanupService.class);
+	private final RevokeDevicePushTokenPort push = mock(RevokeDevicePushTokenPort.class);
 	private final QueryUserIdentityUseCase users = mock(QueryUserIdentityUseCase.class);
 	private final UserSessionService service = new UserSessionService(tokens, sessions, push, users);
 
@@ -54,11 +56,11 @@ class UserSessionServiceTest {
 	@Test
 	void cleanupFailureDoesNotUndoLogout() {
 		given(sessions.revokeByToken("old", null)).willReturn(Optional.of(new RefreshSessionPort.RevokedSession("user", "phone")));
-		doThrow(new IllegalStateException()).when(push).clean("user", "phone");
+		doThrow(new IllegalStateException()).when(push).revokeDevicePushToken("user", "phone");
 
 		service.logoutWithRefreshToken("old", null);
 
-		then(push).should().clean("user", "phone");
+		then(push).should().revokeDevicePushToken("user", "phone");
 	}
 
 	@Test
@@ -69,12 +71,22 @@ class UserSessionServiceTest {
 	@Test
 	void redisFailureDuringPushCleanupPropagatesAfterRevocation() {
 		given(sessions.revokeByToken("old", "phone")).willReturn(Optional.of(new RefreshSessionPort.RevokedSession("user", "phone")));
-		doThrow(new com.pikume.back.user.auth.application.exception.RefreshSessionStoreUnavailableException())
-				.when(push).clean("user", "phone");
+		doThrow(new RefreshSessionStoreUnavailableException()).when(sessions).hasActiveSession("user", "phone");
 
 		org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.logoutWithRefreshToken("old", "phone"))
-				.isInstanceOf(com.pikume.back.user.auth.application.exception.RefreshSessionStoreUnavailableException.class);
+				.isInstanceOf(RefreshSessionStoreUnavailableException.class);
 		then(sessions).should().revokeByToken("old", "phone");
+		verifyNoInteractions(push);
+	}
+
+	@Test
+	void reloginSkipsPushRevocation() {
+		given(sessions.revokeByToken("old", "phone")).willReturn(Optional.of(new RefreshSessionPort.RevokedSession("user", "phone")));
+		given(sessions.hasActiveSession("user", "phone")).willReturn(true);
+
+		service.logoutWithRefreshToken("old", "phone");
+
+		verifyNoInteractions(push);
 	}
 
 }

@@ -2,11 +2,11 @@ package com.pikume.back.user.auth.application.service;
 
 import com.pikume.back.user.application.port.in.QueryUserIdentityUseCase;
 import com.pikume.back.user.auth.application.dto.ReissueSessionResult;
-import com.pikume.back.user.auth.application.exception.RefreshSessionStoreUnavailableException;
 import com.pikume.back.user.auth.application.port.in.LogoutUseCase;
 import com.pikume.back.user.auth.application.port.in.ReissueSessionUseCase;
 import com.pikume.back.user.auth.application.port.out.AuthenticationTokenPort;
 import com.pikume.back.user.auth.application.port.out.RefreshSessionPort;
+import com.pikume.back.user.auth.application.port.out.RevokeDevicePushTokenPort;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -18,7 +18,7 @@ import org.springframework.util.StringUtils;
 class UserSessionService implements ReissueSessionUseCase, LogoutUseCase {
 	private final AuthenticationTokenPort authenticationTokenPort;
 	private final RefreshSessionPort refreshSessionPort;
-	private final DevicePushTokenCleanupService pushTokenCleanup;
+	private final RevokeDevicePushTokenPort revokeDevicePushTokenPort;
 	private final QueryUserIdentityUseCase users;
 
 	@Override
@@ -47,10 +47,9 @@ class UserSessionService implements ReissueSessionUseCase, LogoutUseCase {
 	}
 
 	private void cleanPushToken(String userId, String deviceId) {
+		if (refreshSessionPort.hasActiveSession(userId, deviceId)) return;
 		try {
-			pushTokenCleanup.clean(userId, deviceId);
-		} catch (RefreshSessionStoreUnavailableException exception) {
-			throw exception;
+			revokeDevicePushTokenPort.revokeDevicePushToken(userId, deviceId);
 		} catch (RuntimeException exception) {
 			log.warn("event=logout_push_cleanup outcome=failed errorType={}", exception.getClass().getSimpleName());
 		}

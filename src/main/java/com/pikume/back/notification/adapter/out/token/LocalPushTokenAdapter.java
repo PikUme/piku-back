@@ -1,7 +1,5 @@
 package com.pikume.back.notification.adapter.out.token;
 
-import java.util.List;
-
 import com.pikume.back.notification.application.port.out.LoadPushDeliveryTokensPort;
 import com.pikume.back.notification.application.port.out.RegisterPushTokenPort;
 import com.pikume.back.notification.application.port.out.RevokePushTokenPort;
@@ -35,12 +33,7 @@ public class LocalPushTokenAdapter implements
 	}
 
 	@Override
-	public List<String> findDevicePushRegistrations(String userId, String deviceId) {
-		return java.util.List.of();
+	public void revokePushTokenForDevice(String userId, String deviceId) {
+		log.info("event=local_fcm_device_token_revoke_requested outcome=skipped userId={}", userId);
 	}
-
-	@Override
-	public void revokeDevicePushRegistrations(List<String> ids) {
-	}
-
 }

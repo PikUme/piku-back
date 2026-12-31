@@ -1,7 +1,5 @@
 package com.pikume.back.notification.application.service;
 
-import java.util.List;
-
 import com.pikume.back.notification.application.port.in.RegisterPushTokenUseCase;
 import com.pikume.back.notification.application.port.in.RevokePushTokenUseCase;
 import com.pikume.back.notification.application.port.out.RegisterPushTokenPort;
@@ -25,13 +23,8 @@ public class PushTokenService implements RegisterPushTokenUseCase, RevokePushTok
 	}
 
 	@Override
-	public List<String> findDevicePushRegistrations(String userId, String deviceId) {
-		return revokePushTokenPort.findDevicePushRegistrations(userId, deviceId);
+	public void revokePushTokenForDevice(String userId, String deviceId) {
+		log.info("event=fcm_device_token_revoke_requested userId={}", userId);
+		revokePushTokenPort.revokePushTokenForDevice(userId, deviceId);
 	}
-
-	@Override
-	public void revokeDevicePushRegistrations(List<String> ids) {
-		revokePushTokenPort.revokeDevicePushRegistrations(ids);
-	}
-
 }

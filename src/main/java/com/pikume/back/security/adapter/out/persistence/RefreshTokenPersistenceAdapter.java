@@ -74,7 +74,8 @@ class RefreshTokenPersistenceAdapter implements RefreshSessionPort {
 			local h = parse(raw)
 			if not h or activeKey(h) ~= KEYS[2] or (ARGV[2] ~= '' and h.d ~= ARGV[2]) then return '' end
 			local a = current(KEYS[2])
-			if a and a.s == h.s then redis.call('DEL', KEYS[2]) end
+			if not a or a.s ~= h.s then return '' end
+			redis.call('DEL', KEYS[2])
 			return raw
 			""");
 	private static final DefaultRedisScript<String> REVOKE_WEB = script(COMMON + """
