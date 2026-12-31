@@ -71,10 +71,9 @@ jobs:
         run: docker save piku-back-release:verified -o "$RUNNER_TEMP/verified.tar"
       - uses: actions/upload-artifact@v7
         with:
-          name: verified-image
           path: ${{ runner.temp }}/verified.tar
           retention-days: 1
-          compression-level: 0
+          archive: false
           if-no-files-found: error
 
   publish:
@@ -90,7 +89,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/download-artifact@v8
         with:
-          name: verified-image
+          name: verified.tar
           path: ${{ runner.temp }}
       - name: Validate verified image and log in
         env:
