@@ -1,9 +1,12 @@
 package com.pikume.back.user.auth.adapter.in.web;
 
 import com.pikume.back.global.error.ProblemDetailFactory;
+import com.pikume.back.global.error.ValidationProblemType;
 import com.pikume.back.user.auth.adapter.in.web.problem.AuthProblemType;
+import com.pikume.back.user.auth.adapter.in.web.dto.request.SignupRequest;
 import com.pikume.back.user.auth.application.exception.AuthErrorCode;
 import com.pikume.back.user.auth.application.exception.AuthException;
+import com.pikume.back.user.domain.UserAgreementConsentRequiredException;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ProblemDetail;
@@ -21,6 +24,14 @@ public class AuthExceptionHandler {
 		AuthProblemType type = mapProblemType(exception.getErrorCode());
 		return ResponseEntity.status(type.status()).body(
 				problemDetailFactory.create(type, exception.getMessage(), request.getRequestURI()));
+	}
+
+	@ExceptionHandler(UserAgreementConsentRequiredException.class)
+	public ResponseEntity<ProblemDetail> handleSignupAgreementValidation(
+			UserAgreementConsentRequiredException exception, HttpServletRequest request) {
+		return ResponseEntity.status(ValidationProblemType.INVALID_REQUEST.status()).body(
+				problemDetailFactory.validation("요청 값이 올바르지 않습니다.", request.getRequestURI(),
+						SignupRequest.agreementFieldErrors(exception.missingTypes())));
 	}
 
 	private AuthProblemType mapProblemType(AuthErrorCode code) {

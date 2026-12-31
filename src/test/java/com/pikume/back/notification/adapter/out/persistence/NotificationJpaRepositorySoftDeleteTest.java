@@ -117,7 +117,6 @@ class NotificationJpaRepositorySoftDeleteTest {
 	@DisplayName("삭제된 알림은 읽음 처리하지 않는다")
 	void doesNotMarkDeletedNotificationRead() {
 		Notification notification = deletedNotification();
-		entityManager.refresh(notification);
 		LocalDateTime firstDeletedAt = notification.getDeletedAt();
 		LocalDateTime previousUpdatedAt = notification.getUpdatedAt();
 		NotificationPersistenceAdapter adapter = new NotificationPersistenceAdapter(notificationJpaRepository);
@@ -171,7 +170,9 @@ class NotificationJpaRepositorySoftDeleteTest {
 		Notification notification = notificationJpaRepository.save(
 				new Notification("receiver-id", "sender-id", NotificationType.COMMENT, 10L));
 		notification.delete();
-		return notificationJpaRepository.saveAndFlush(notification);
+		notification = notificationJpaRepository.saveAndFlush(notification);
+		entityManager.refresh(notification);
+		return notification;
 	}
 
 	private void setUpdatedAt(Long notificationId, LocalDateTime updatedAt) {

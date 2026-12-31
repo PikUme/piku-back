@@ -33,6 +33,7 @@ import com.pikume.back.user.auth.application.exception.AuthException;
 import com.pikume.back.user.auth.application.exception.EmailVerificationException;
 import com.pikume.back.user.auth.application.exception.EmailVerificationFailure;
 import com.pikume.back.user.domain.User;
+import com.pikume.back.user.domain.UserAgreementAcceptance;
 import com.pikume.back.user.domain.exception.EmailAlreadyExistsException;
 import com.pikume.back.user.domain.exception.InvalidEmailException;
 import com.pikume.back.user.domain.exception.InvalidPasswordException;
@@ -110,6 +111,8 @@ public class AuthService implements SignUpUseCase, VerifyEmailUseCase, ResetPass
 
 	@Override
 	public void signUp(SignUpCommand command) {
+		UserAgreementAcceptance agreementAcceptance = UserAgreementAcceptance.forSignup(
+				command.termsAccepted(), command.privacyAccepted());
 		Nickname nickname = new Nickname(command.nickname());
 		requireValidEmail(command.email());
 		requireValidPassword(command.password());
@@ -142,7 +145,7 @@ public class AuthService implements SignUpUseCase, VerifyEmailUseCase, ResetPass
 				throw new NicknameAlreadyExistsException(nickname.value());
 			}
 			signupHold = nicknameReservationStorePort.load(signupOwnerKey).orElse(null);
-			user = signUpTransactionPort.register(signupUser);
+			user = signUpTransactionPort.register(signupUser, agreementAcceptance);
 		} catch (EmailAlreadyExistsException exception) {
 			throw new AuthException(AuthErrorCode.EMAIL_ALREADY_EXISTS);
 		} catch (NicknameAlreadyExistsException exception) {

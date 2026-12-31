@@ -17,9 +17,8 @@ public class ProblemDetailFactory {
 		return problemDetail;
 	}
 
-	public ProblemDetail validation(String detail, String instance, Map<String, String> fieldErrors) {
-		ProblemDetail problemDetail = create(ValidationProblemType.INVALID_REQUEST, detail, instance);
-		problemDetail.setProperty("fieldErrors", fieldErrors);
-		return problemDetail;
+	public ValidationProblemDetail validation(String detail, String instance, Map<String, String> fieldErrors) {
+		return new ValidationProblemDetail(
+				create(ValidationProblemType.INVALID_REQUEST, detail, instance), fieldErrors);
 	}
 }
