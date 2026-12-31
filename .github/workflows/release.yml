@@ -69,7 +69,7 @@ jobs:
         run: bash scripts/release/smoke.sh piku-back-release:verified
       - name: Save verified image
         run: docker save piku-back-release:verified -o "$RUNNER_TEMP/verified.tar"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: verified-image
           path: ${{ runner.temp }}/verified.tar
@@ -88,7 +88,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: verified-image
           path: ${{ runner.temp }}
