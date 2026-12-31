@@ -9,6 +9,8 @@ import java.net.URI;
 public enum SecurityProblemType implements ApiProblemType {
 	UNAUTHENTICATED("https://api.pikume.com/problems/security/unauthenticated", HttpStatus.UNAUTHORIZED, "Unauthorized"),
 	INVALID_CREDENTIALS("https://api.pikume.com/problems/security/invalid-credentials", HttpStatus.UNAUTHORIZED, "Unauthorized"),
+	SESSION_MISMATCH("https://api.pikume.com/problems/security/session-mismatch", HttpStatus.CONFLICT, "Conflict"),
+	SESSION_STORE_UNAVAILABLE("https://api.pikume.com/problems/security/session-store-unavailable", HttpStatus.SERVICE_UNAVAILABLE, "Service Unavailable"),
 	INVALID_REFRESH_TOKEN("https://api.pikume.com/problems/security/invalid-refresh-token", HttpStatus.UNAUTHORIZED, "Unauthorized"),
 	ADMIN_UNAUTHENTICATED(
 			"https://api.pikume.com/problems/admin/unauthenticated",

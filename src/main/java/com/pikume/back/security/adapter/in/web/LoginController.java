@@ -28,7 +28,7 @@ import com.pikume.back.user.auth.application.dto.ReissueSessionResult;
 import com.pikume.back.user.auth.application.exception.InvalidCredentialsException;
 import com.pikume.back.security.adapter.in.web.dto.request.LoginRequest;
 import com.pikume.back.security.adapter.in.web.dto.response.LoginResponse;
-import com.pikume.back.security.principal.UserPrincipal;
+import com.pikume.back.security.adapter.out.token.JwtTokenProvider;
 import com.pikume.back.global.util.CookieUtils;
 import com.pikume.back.security.adapter.in.web.problem.SecurityProblemType;
 import com.pikume.back.user.auth.application.port.in.LoginUseCase;
@@ -42,6 +42,7 @@ import com.pikume.back.user.auth.application.port.in.ReissueSessionUseCase;
 @RequiredArgsConstructor
 public class LoginController {
 
+	private final JwtTokenProvider jwtTokenProvider;
 	private final LoginUseCase loginUseCase;
 	private final ReissueSessionUseCase reissueSessionUseCase;
 	private final LogoutUseCase logoutUseCase;
@@ -68,7 +69,9 @@ public class LoginController {
 					description = "로그인 실패",
 					content = @Content(
 							mediaType = "application/problem+json",
-							schema = @Schema(implementation = ProblemDetail.class)))
+							schema = @Schema(implementation = ProblemDetail.class))),
+			@ApiResponse(responseCode = "503", description = "세션 저장소 사용 불가",
+					content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class)))
 	})
 	@PostMapping("/login")
 	public ResponseEntity<?> login(@RequestBody LoginRequest dto, HttpServletRequest request) {
@@ -109,7 +112,9 @@ public class LoginController {
 					description = "Refresh Token 만료",
 					content = @Content(
 							mediaType = "application/problem+json",
-							schema = @Schema(implementation = ProblemDetail.class)))
+							schema = @Schema(implementation = ProblemDetail.class))),
+			@ApiResponse(responseCode = "503", description = "세션 저장소 사용 불가",
+					content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class)))
 	})
 	@PostMapping("/reissue")
 	public ResponseEntity<?> reissue(HttpServletRequest request) {
@@ -131,7 +136,7 @@ public class LoginController {
 				.body(new MessageResponse("토큰 재발급 성공"));
 	}
 
-	@Operation(summary = "로그아웃", description = "사용자 로그아웃을 처리하고 Refresh Token을 삭제합니다.")
+	@Operation(summary = "로그아웃", description = "인증된 계열과 쿠키가 일치할 때 해당 세션을 폐기합니다.")
 	@ApiResponses(value = {
 			@ApiResponse(
 					responseCode = "200",
@@ -144,20 +149,38 @@ public class LoginController {
 					description = "로그인 상태가 아님",
 					content = @Content(
 							mediaType = "application/problem+json",
-							schema = @Schema(implementation = ProblemDetail.class)))
+							schema = @Schema(implementation = ProblemDetail.class))),
+			@ApiResponse(responseCode = "409", description = "로그아웃 대상 불일치",
+					content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class))),
+			@ApiResponse(responseCode = "503", description = "세션 저장소 사용 불가",
+					content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class)))
 	})
 	@PostMapping("/logout")
-	public ResponseEntity<?> logout(@AuthenticationPrincipal UserPrincipal user, HttpServletRequest request) {
-		if (user == null || user.getId() == null) {
-			return buildProblem(SecurityProblemType.UNAUTHENTICATED, "로그인 상태가 아닙니다.", request);
+	public ResponseEntity<?> logout(HttpServletRequest request) {
+		String cookie = cookieUtils.getCookieValue(request, AuthWebConstants.REFRESH_TOKEN_COOKIE);
+		String authorization = request.getHeader(HttpHeaders.AUTHORIZATION);
+		var claims = jwtTokenProvider.verifyLogoutToken(authorization);
+		if (claims.isEmpty()) {
+			return buildProblem(cookie == null ? SecurityProblemType.UNAUTHENTICATED : SecurityProblemType.SESSION_MISMATCH,
+					"로그아웃할 세션을 확인할 수 없습니다.", request);
 		}
-		String deviceId = request.getHeader(AuthWebConstants.DEVICE_ID_HEADER);
-		logoutUseCase.logout(user.getId(), deviceId);
-
-		ResponseCookie deleteCookie = deleteRefreshCookie();
-
+		var identity = claims.get();
+		if (identity.expired() && cookie == null) {
+			return buildProblem(SecurityProblemType.UNAUTHENTICATED, "인증이 필요합니다.", request);
+		}
+		if (identity.sessionId() == null || identity.sessionId().isBlank()) {
+			return buildProblem(SecurityProblemType.SESSION_MISMATCH, "로그아웃할 세션을 확인할 수 없습니다.", request);
+		}
+		boolean matched = logoutUseCase.logout(identity.userId(), identity.sessionId(),
+				request.getHeader(AuthWebConstants.DEVICE_ID_HEADER), cookie, identity.expired());
+		if (!matched) {
+			return buildProblem(SecurityProblemType.SESSION_MISMATCH, "로그아웃할 세션이 일치하지 않습니다.", request);
+		}
+		if (identity.expired()) {
+			return buildProblem(SecurityProblemType.UNAUTHENTICATED, "액세스 토큰이 만료되었습니다.", request);
+		}
 		return ResponseEntity.ok()
-				.header(HttpHeaders.SET_COOKIE, deleteCookie.toString())
+				.header(HttpHeaders.SET_COOKIE, deleteRefreshCookie().toString())
 				.body(new MessageResponse("로그아웃 완료"));
 	}
 

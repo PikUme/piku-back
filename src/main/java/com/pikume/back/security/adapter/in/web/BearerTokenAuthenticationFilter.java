@@ -32,6 +32,12 @@ public class BearerTokenAuthenticationFilter extends OncePerRequestFilter {
 	private final AuthenticationEntryPoint authenticationEntryPoint;
 
 	@Override
+	protected boolean shouldNotFilter(HttpServletRequest request) {
+		return "POST".equals(request.getMethod())
+				&& (request.getContextPath() + "/api/auth/logout").equals(request.getRequestURI());
+	}
+
+	@Override
 	protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
 			throws ServletException, IOException {
 		String token = extractBearerToken(request);

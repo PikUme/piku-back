@@ -41,6 +41,48 @@ class FcmTokenPersistenceAdapterIntegrationTest {
 	}
 
 	@Test
+	void sameTokenReregistrationSurvivesCleanupOfCapturedRegistration() {
+		fcmTokenJpaRepository.saveAndFlush(new FcmToken("user-id", "same-token", "device-1"));
+		var captured = adapter.findDevicePushRegistrations("user-id", "device-1");
+		assertThat(captured).hasSize(1);
+
+		adapter.registerPushToken("user-id", "same-token", "device-1");
+		adapter.revokeDevicePushRegistrations(captured);
+
+		assertThat(adapter.loadPushDeliveryTokens("user-id")).containsExactly("same-token");
+		assertThat(adapter.findDevicePushRegistrations("user-id", "device-1")).doesNotContainAnyElementsOf(captured);
+	}
+
+
+	@Test
+	void duplicateDeviceRegistrationsSurviveCleanupOfOldIds() {
+		fcmTokenJpaRepository.saveAndFlush(new FcmToken("user-id", "same-token", "device-1"));
+		fcmTokenJpaRepository.saveAndFlush(new FcmToken("user-id", "same-token", "device-1"));
+		fcmTokenJpaRepository.saveAndFlush(new FcmToken("other-user", "other-token", "device-1"));
+		var captured = adapter.findDevicePushRegistrations("user-id", "device-1");
+		assertThat(captured).hasSize(2);
+
+		adapter.registerPushToken("user-id", "same-token", "device-1");
+		adapter.revokeDevicePushRegistrations(captured);
+
+		var fresh = adapter.findDevicePushRegistrations("user-id", "device-1");
+		assertThat(fresh).hasSize(2).doesNotContainAnyElementsOf(captured);
+		assertThat(adapter.loadPushDeliveryTokens("user-id")).containsExactly("same-token");
+		assertThat(adapter.loadPushDeliveryTokens("other-user")).containsExactly("other-token");
+	}
+
+	@Test
+	void registrationAfterOldRowsWereDeletedIsPreserved() {
+		fcmTokenJpaRepository.saveAndFlush(new FcmToken("user-id", "old-token", "device-1"));
+		var captured = adapter.findDevicePushRegistrations("user-id", "device-1");
+		assertThat(captured).hasSize(1);
+		adapter.revokeDevicePushRegistrations(captured);
+		adapter.registerPushToken("user-id", "new-token", "device-1");
+		adapter.revokeDevicePushRegistrations(captured);
+		assertThat(adapter.loadPushDeliveryTokens("user-id")).containsExactly("new-token");
+	}
+
+	@Test
 	@DisplayName("기존 기기의 Push Token 교체를 커밋한다")
 	void commitsExistingDeviceTokenReplacement() {
 		FcmToken existing = fcmTokenJpaRepository.saveAndFlush(
@@ -97,7 +139,9 @@ class FcmTokenPersistenceAdapterIntegrationTest {
 		FcmToken existing = fcmTokenJpaRepository.saveAndFlush(
 				new FcmToken("user-id", "token-1", "device-1"));
 
-		adapter.revokePushTokenForDevice("user-id", "device-1");
+		var captured = adapter.findDevicePushRegistrations("user-id", "device-1");
+		assertThat(captured).hasSize(1);
+		adapter.revokeDevicePushRegistrations(captured);
 
 		assertThat(fcmTokenJpaRepository.findById(existing.getId())).isEmpty();
 	}

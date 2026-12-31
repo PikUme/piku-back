@@ -129,7 +129,7 @@ class AuthSessionSecurityIntegrationTest {
 						false,
 						true));
 		given(queryUserIdentityUseCase.queryUserIdentityById(userId)).willReturn(Optional.of(user));
-		String accessToken = jwtProvider.generateAccessToken(userId);
+		String accessToken = jwtProvider.generateAccessToken(userId, "session-1");
 
 		mockMvc.perform(get("/api/auth/me")
 						.header(HttpHeaders.AUTHORIZATION, AuthWebConstants.BEARER_PREFIX + accessToken)
@@ -204,7 +204,7 @@ class AuthSessionSecurityIntegrationTest {
 						false,
 						true));
 		given(queryUserIdentityUseCase.queryUserIdentityById(userId)).willReturn(Optional.of(user));
-		String accessToken = jwtProvider.generateAccessToken(userId);
+		String accessToken = jwtProvider.generateAccessToken(userId, "session-1");
 
 		mockMvc.perform(get("/api/admin/statistics/dashboard")
 						.header(HttpHeaders.AUTHORIZATION, AuthWebConstants.BEARER_PREFIX + accessToken)

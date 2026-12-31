@@ -42,20 +42,19 @@ class SecurityOpenApiTest {
 						LoginRequest.class,
 						HttpServletRequest.class),
 				LoginResponse.class,
-				"400", "401");
+				"400", "401", "503");
 		assertResponses(
 				LoginController.class.getDeclaredMethod(
 						"reissue",
 						HttpServletRequest.class),
 				MessageResponse.class,
-				"401");
+				"401", "503");
 		assertResponses(
 				LoginController.class.getDeclaredMethod(
 						"logout",
-						UserPrincipal.class,
 						HttpServletRequest.class),
 				MessageResponse.class,
-				"401");
+				"401", "409", "503");
 	}
 
 	@Test
@@ -67,22 +66,23 @@ class SecurityOpenApiTest {
 						LoginRequest.class,
 						HttpServletRequest.class),
 				MobileLoginResponse.class,
-				"400", "401");
+				"400", "401", "503");
 		assertResponses(
 				MobileAuthController.class.getDeclaredMethod(
 						"reissue",
 						MobileReissueRequest.class,
 						HttpServletRequest.class),
 				MobileReissueResponse.class,
-				"401");
+				"401", "503");
 
 		Method logout = MobileAuthController.class.getDeclaredMethod(
 				"logout",
 				MobileLogoutRequest.class,
 				HttpServletRequest.class);
-		ApiResponse response = logout.getAnnotation(ApiResponse.class);
-		assertThat(response.responseCode()).isEqualTo("200");
-		assertSuccessContent(response, MessageResponse.class);
+		Map<String, ApiResponse> responses = Arrays.stream(logout.getAnnotation(ApiResponses.class).value())
+				.collect(Collectors.toMap(ApiResponse::responseCode, Function.identity()));
+		assertSuccessContent(responses.get("200"), MessageResponse.class);
+		assertProblemContent(responses.get("503"));
 	}
 
 	private void assertResponses(Method method, Class<?> successType, String... errorCodes) {

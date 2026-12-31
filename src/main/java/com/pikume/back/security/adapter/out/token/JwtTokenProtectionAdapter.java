@@ -15,8 +15,8 @@ class JwtTokenProtectionAdapter implements AuthenticationTokenPort {
 	private final SecureRandom random = new SecureRandom();
 
 	@Override
-	public String generateAccessToken(String userId) {
-		return jwtTokenProvider.generateAccessToken(userId);
+	public String generateAccessToken(String userId, String sessionId) {
+		return jwtTokenProvider.generateAccessToken(userId, sessionId);
 	}
 
 	@Override

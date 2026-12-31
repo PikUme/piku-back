@@ -14,7 +14,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.annotation.Isolation;
 import org.springframework.util.StringUtils;
 
 @Service
@@ -28,7 +27,6 @@ class UserLoginService implements LoginUseCase {
 	private final RefreshSessionPort refreshSessionPort;
 
 	@Override
-	@Transactional(isolation = Isolation.READ_COMMITTED)
 	public LoginResult login(LoginCommand command) {
 		if (!StringUtils.hasText(command.deviceId()) || command.deviceId().length() > 255) throw new InvalidCredentialsException();
 		validateEmail(command.email());
@@ -37,9 +35,10 @@ class UserLoginService implements LoginUseCase {
 		if (!passwordProtectionPort.matches(command.password(), user.passwordHash())) {
 			throw new InvalidCredentialsException();
 		}
-		String accessToken = authenticationTokenPort.generateAccessToken(user.id());
+		String sessionId = java.util.UUID.randomUUID().toString();
 		String refreshToken = authenticationTokenPort.generateRefreshToken();
-		refreshSessionPort.startSession(user.id(), command.deviceId(), refreshToken);
+		refreshSessionPort.startSession(user.id(), command.deviceId(), sessionId, refreshToken);
+		String accessToken = authenticationTokenPort.generateAccessToken(user.id(), sessionId);
 		log.info("event=login_completed outcome=success userId={}", user.id());
 		return new LoginResult(accessToken, refreshToken,
 				new LoginResult.UserInfo(user.id(), user.nickname(), user.avatarReference()));

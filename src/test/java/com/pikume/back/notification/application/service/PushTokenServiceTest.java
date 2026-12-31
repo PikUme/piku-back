@@ -37,11 +37,10 @@ class PushTokenServiceTest {
 	}
 
 	@Test
-	@DisplayName("기기별 Push Token 해제를 목적별 Port에 위임한다")
-	void revokesPushTokenForDevice() {
-		service.revokePushTokenForDevice("user-id", "device-1");
+	void revokesCapturedRegistrations() {
+		service.revokeDevicePushRegistrations(java.util.List.of("registration"));
 
-		then(revokePushTokenPort).should().revokePushTokenForDevice("user-id", "device-1");
+		then(revokePushTokenPort).should().revokeDevicePushRegistrations(java.util.List.of("registration"));
 	}
 
 	@Test
@@ -51,7 +50,7 @@ class PushTokenServiceTest {
 
 		try {
 			service.registerPushToken("user-id", "token-123", "sensitive-device-id");
-			service.revokePushTokenForDevice("user-id", "sensitive-device-id");
+			service.findDevicePushRegistrations("user-id", "sensitive-device-id");
 		} finally {
 			detachLogAppender(appender);
 		}

@@ -1,6 +1,8 @@
 package com.pikume.back.notification.application.port.in;
 
-public interface RevokePushTokenUseCase {
+import java.util.List;
 
-	void revokePushTokenForDevice(String userId, String deviceId);
+public interface RevokePushTokenUseCase {
+	List<String> findDevicePushRegistrations(String userId, String deviceId);
+	void revokeDevicePushRegistrations(List<String> ids);
 }

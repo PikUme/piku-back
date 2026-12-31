@@ -63,7 +63,9 @@ public class MobileAuthController {
 					description = "로그인 실패",
 					content = @Content(
 							mediaType = "application/problem+json",
-							schema = @Schema(implementation = ProblemDetail.class)))
+							schema = @Schema(implementation = ProblemDetail.class))),
+			@ApiResponse(responseCode = "503", description = "세션 저장소 사용 불가",
+					content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class)))
 	})
 	@PostMapping("/login")
 	public ResponseEntity<?> login(@RequestBody LoginRequest dto, HttpServletRequest request) {
@@ -98,7 +100,9 @@ public class MobileAuthController {
 					description = "Refresh Token 만료",
 					content = @Content(
 							mediaType = "application/problem+json",
-							schema = @Schema(implementation = ProblemDetail.class)))
+							schema = @Schema(implementation = ProblemDetail.class))),
+			@ApiResponse(responseCode = "503", description = "세션 저장소 사용 불가",
+					content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class)))
 	})
 	@PostMapping("/reissue")
 	public ResponseEntity<?> reissue(@RequestBody MobileReissueRequest dto, HttpServletRequest request) {
@@ -118,12 +122,16 @@ public class MobileAuthController {
 	}
 
 	@Operation(summary = "모바일 로그아웃", description = "Body의 Refresh Token과 Device ID로 모바일 세션을 종료합니다.")
-	@ApiResponse(
-			responseCode = "200",
-			description = "로그아웃 성공",
-			content = @Content(
-					mediaType = "application/json",
-					schema = @Schema(implementation = MessageResponse.class)))
+	@ApiResponses({
+			@ApiResponse(
+				responseCode = "200",
+				description = "로그아웃 성공",
+				content = @Content(
+						mediaType = "application/json",
+						schema = @Schema(implementation = MessageResponse.class))),
+			@ApiResponse(responseCode = "503", description = "세션 저장소 사용 불가",
+					content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class)))
+	})
 	@PostMapping("/logout")
 	public ResponseEntity<?> logout(@RequestBody MobileLogoutRequest dto, HttpServletRequest request) {
 		String deviceId = request.getHeader(AuthWebConstants.DEVICE_ID_HEADER);
