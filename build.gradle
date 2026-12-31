@@ -79,7 +79,6 @@ tasks.named('test') {
 }
 
 tasks.register('mysqlMigrationTest', Test) {
-	inputs.dir('scripts/agreements')
 	description = 'Runs MySQL Flyway migration tests against a real MySQL container.'
 	group = 'verification'
 	testClassesDirs = sourceSets.test.output.classesDirs
