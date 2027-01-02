@@ -3,6 +3,10 @@ package com.pikume.back.security.adapter.in.web;
 import com.pikume.back.fixture.AgreementTestImages;
 import com.pikume.back.testsupport.FixedCharacterCatalogIsolationConfiguration;
 import com.pikume.back.user.application.dto.UserIdentityView;
+import com.pikume.back.user.auth.application.service.AuthService;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.ArgumentMatchers.any;
 import com.pikume.back.user.application.port.in.QueryUserIdentityUseCase;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
@@ -53,6 +57,7 @@ class RefreshSessionHttpTest {
 	@Autowired private ObjectMapper json;
 	@Value("${jwt.secret}") private String secret;
 	@MockitoBean private QueryUserIdentityUseCase users;
+	@MockitoSpyBean private AuthService signup;
 	private final HttpClient client = HttpClient.newHttpClient();
 
 	@BeforeEach
@@ -60,6 +65,55 @@ class RefreshSessionHttpTest {
 		var user = new UserIdentityView("http-user", passwords.encode("password"), "tester", null);
 		given(users.queryUserIdentityByEmail("test@example.com")).willReturn(Optional.of(user));
 		given(users.queryUserIdentityById("http-user")).willReturn(Optional.of(user));
+	}
+
+	@Test
+	void signupSessionsCanReadCurrentUserRotateAndLogout() throws Exception {
+		// 회원 저장은 대역으로 대체하고 실제 토큰·Redis 세션 및 HTTP 전달을 검증한다.
+		doReturn("http-user").when(signup).signUp(any());
+		String body = """
+				{"email":"test@example.com","password":"Example123!","nickname":"tester","fixedCharacterId":1,
+				 "emailVerificationToken":"proof","agreements":{"terms":true,"privacy":true}}
+				""";
+		var web = post("/api/auth/signup", body, null, null, "web");
+		assertThat(web.statusCode()).isEqualTo(201);
+		String webAccess = web.headers().firstValue("Authorization").orElseThrow();
+		assertCurrentUser(webAccess);
+		String initialCookie = cookie(web);
+		var webFirst = post("/api/auth/reissue", "", null, initialCookie, null);
+		assertThat(webFirst.statusCode()).isEqualTo(200);
+		var webSecond = post("/api/auth/reissue", "", null, cookie(webFirst), null);
+		assertThat(webSecond.statusCode()).isEqualTo(200);
+		assertThat(post("/api/auth/reissue", "", null, initialCookie, null).statusCode()).isEqualTo(401);
+		assertThat(post("/api/auth/logout", "", webSecond.headers().firstValue("Authorization").orElseThrow(),
+				cookie(webSecond), null).statusCode()).isEqualTo(200);
+
+		var mobile = post("/api/mobile/auth/signup", body, null, null, "app");
+		assertThat(mobile.statusCode()).isEqualTo(201);
+		var mobileTokens = json.readTree(mobile.body()).path("tokens");
+		assertCurrentUser("Bearer " + mobileTokens.path("accessToken").asText());
+		String initial = mobileTokens.path("refreshToken").asText();
+		var first = post("/api/mobile/auth/reissue", refreshBody(initial), null, null, null);
+		assertThat(first.statusCode()).isEqualTo(200);
+		String next = json.readTree(first.body()).path("tokens").path("refreshToken").asText();
+		var second = post("/api/mobile/auth/reissue", refreshBody(next), null, null, null);
+		assertThat(second.statusCode()).isEqualTo(200);
+		String last = json.readTree(second.body()).path("tokens").path("refreshToken").asText();
+		assertThat(post("/api/mobile/auth/reissue", refreshBody(initial), null, null, null).statusCode()).isEqualTo(401);
+		assertThat(post("/api/mobile/auth/logout", refreshBody(last), null, null, null).statusCode()).isEqualTo(200);
+		assertThat(post("/api/mobile/auth/reissue", refreshBody(last), null, null, null).statusCode()).isEqualTo(401);
+	}
+
+	private String refreshBody(String token) {
+		return "{\"refreshToken\":\"" + token + "\"}";
+	}
+
+	private void assertCurrentUser(String access) throws Exception {
+		var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/auth/me"))
+				.header("Authorization", access).GET().build();
+		var response = client.send(request, HttpResponse.BodyHandlers.ofString());
+		assertThat(response.statusCode()).isEqualTo(200);
+		assertThat(json.readTree(response.body()).path("user").path("id").asText()).isEqualTo("http-user");
 	}
 
 	@Test

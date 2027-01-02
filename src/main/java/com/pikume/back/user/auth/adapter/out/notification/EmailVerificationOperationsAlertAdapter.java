@@ -8,6 +8,8 @@ import java.time.ZoneId;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 @Component
 @Profile("prod")
@@ -28,6 +30,13 @@ public class EmailVerificationOperationsAlertAdapter implements EmailVerificatio
 	public void signupProofCleanupFailed(String errorType) {
 		discord.sendOperationalAlert(new OperationalAlert(
 				"회원가입 이메일 인증 Redis 장애", environment, LocalDateTime.now(KST),
-				"/api/auth/signup", "POST", "signup_proof_cleanup", errorType, 201));
+				signupPath(), "POST", "signup_proof_cleanup", errorType, 201));
+	}
+	private String signupPath() {
+		if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attributes
+				&& "/api/mobile/auth/signup".equals(attributes.getRequest().getRequestURI())) {
+			return "/api/mobile/auth/signup";
+		}
+		return "/api/auth/signup";
 	}
 }

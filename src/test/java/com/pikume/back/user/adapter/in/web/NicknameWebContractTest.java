@@ -105,9 +105,6 @@ class NicknameWebContractTest {
 		QueryAllowedEmailUseCase queryAllowedEmailUseCase = mock(QueryAllowedEmailUseCase.class);
 		SignUpTransactionPort signUpTransactionPort = (user, acceptedAt) -> userAccountStore.recordUserAccount(user);
 		NicknameReservationStorePort reservationStore = nicknameReservationStorePort;
-		given(reservationStore.isReservedByOther(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
-				.willReturn(false);
-		given(reservationStore.load(org.mockito.ArgumentMatchers.any())).willReturn(Optional.empty());
 		AuthService authService = new AuthService(
 				mock(LoadUserForPasswordResetPort.class),
 				userAccountStore,
@@ -136,7 +133,8 @@ class NicknameWebContractTest {
 
 		ProblemDetailFactory problemDetailFactory = new ProblemDetailFactory();
 		AuthController authController = new AuthController(
-				authService,
+				(command, deviceId) -> { authService.signUp(command); return Optional.empty(); },
+				mock(com.pikume.back.security.adapter.in.web.AuthUserResponseMapper.class),
 				authService,
 				mock(EmailVerificationUseCase.class),
 				authService,
@@ -426,6 +424,10 @@ class NicknameWebContractTest {
 	}
 
 	private void prepareSignup(String email) {
+		given(nicknameReservationStorePort.loadVerified(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+				.willAnswer(invocation -> Optional.of(new NicknameReservationResult(
+						(String) invocation.getArgument(1), invocation.getArgument(1), "version",
+						LocalDateTime.now().plusMinutes(10))));
 		given(emailVerificationStorePort.loadProof(EmailVerificationService.hash(email),
 				EmailVerificationService.hash(SIGNUP_TOKEN)))
 				.willReturn(Optional.of(new SignupEmailProof("proof-version",

@@ -203,10 +203,7 @@ public class LoginController {
 	}
 
 	private ResponseCookie newRefreshCookie(String refreshToken, long expiresIn) {
-		return ResponseCookie.from(AuthWebConstants.REFRESH_TOKEN_COOKIE, refreshToken)
-				.httpOnly(true).secure(true).path("/")
-				.maxAge(expiresIn).sameSite("Lax")
-				.build();
+		return RefreshCookie.create(refreshToken, expiresIn);
 	}
 
 	private ResponseCookie deleteRefreshCookie() {

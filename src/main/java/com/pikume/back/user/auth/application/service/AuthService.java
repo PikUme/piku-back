@@ -5,6 +5,7 @@ import com.pikume.back.user.application.port.out.LoadUserForPasswordResetPort;
 import com.pikume.back.user.application.port.out.RecordUserAccountPort;
 import com.pikume.back.user.application.dto.NicknameReservationResult;
 import com.pikume.back.user.application.exception.NicknameReservationConflictException;
+import com.pikume.back.user.application.exception.NicknameReservationRequiredException;
 import com.pikume.back.user.application.port.out.NicknameIdentityPort;
 import com.pikume.back.user.application.port.out.NicknameReservationStorePort;
 import com.pikume.back.user.auth.application.dto.ResetPasswordCommand;
@@ -110,7 +111,7 @@ public class AuthService implements SignUpUseCase, VerifyEmailUseCase, ResetPass
 	}
 
 	@Override
-	public void signUp(SignUpCommand command) {
+	public String signUp(SignUpCommand command) {
 		UserAgreementAcceptance agreementAcceptance = UserAgreementAcceptance.forSignup(
 				command.termsAccepted(), command.privacyAccepted());
 		Nickname nickname = new Nickname(command.nickname());
@@ -132,7 +133,7 @@ public class AuthService implements SignUpUseCase, VerifyEmailUseCase, ResetPass
 				nickname,
 				command.fixedCharacterId());
 
-		NicknameReservationResult signupHold = null;
+		NicknameReservationResult signupHold;
 		String signupOwnerKey = "signup:" + EmailVerificationService.hash(normalizedEmail);
 		try {
 			String nicknameKey = nicknameIdentityPort.keyFor(nickname);
@@ -140,11 +141,12 @@ public class AuthService implements SignUpUseCase, VerifyEmailUseCase, ResetPass
 			if (checkUserUniquenessPort.isEmailRegistered(command.email())) {
 				throw new EmailAlreadyExistsException();
 			}
-			if (checkUserUniquenessPort.isNicknameInUse(nickname)
-					|| nicknameReservationStorePort.isReservedByOther(nicknameKey, signupOwnerKey)) {
+			if (checkUserUniquenessPort.isNicknameInUse(nickname)) {
 				throw new NicknameAlreadyExistsException(nickname.value());
 			}
-			signupHold = nicknameReservationStorePort.load(signupOwnerKey).orElse(null);
+			signupHold = nicknameReservationStorePort.loadVerified(signupOwnerKey, nicknameKey)
+					.filter(hold -> nicknameKey.equals(hold.nicknameKey()) && nickname.value().equals(hold.nickname()))
+					.orElseThrow(NicknameReservationRequiredException::new);
 			user = signUpTransactionPort.register(signupUser, agreementAcceptance);
 		} catch (EmailAlreadyExistsException exception) {
 			throw new AuthException(AuthErrorCode.EMAIL_ALREADY_EXISTS);
@@ -153,14 +155,12 @@ public class AuthService implements SignUpUseCase, VerifyEmailUseCase, ResetPass
 		} catch (NicknameReservationConflictException exception) {
 			throw new AuthException(AuthErrorCode.NICKNAME_ALREADY_EXISTS);
 		}
-		if (signupHold != null) {
-			try {
-				nicknameReservationStorePort.releaseIfVersionMatches(
-						signupOwnerKey, signupHold.nicknameKey(), signupHold.version());
-			} catch (RuntimeException exception) {
-				log.error("event=signup_nickname_reservation_cleanup outcome=failed userId={} errorType={}",
-						user.getId(), exception.getClass().getSimpleName());
-			}
+		try {
+			nicknameReservationStorePort.releaseIfVersionMatches(
+					signupOwnerKey, signupHold.nicknameKey(), signupHold.version());
+		} catch (RuntimeException exception) {
+			log.error("event=signup_nickname_reservation_cleanup outcome=failed userId={} errorType={}",
+					user.getId(), exception.getClass().getSimpleName());
 		}
 		try {
 			emailVerificationStorePort.removeProofIfVersionMatches(
@@ -177,6 +177,7 @@ public class AuthService implements SignUpUseCase, VerifyEmailUseCase, ResetPass
 			}
 		}
 		log.info("event=user_signup outcome=success userId={}", user.getId());
+		return user.getId();
 	}
 
 	@Override

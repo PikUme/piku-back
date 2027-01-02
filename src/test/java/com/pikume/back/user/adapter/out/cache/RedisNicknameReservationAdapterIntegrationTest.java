@@ -59,6 +59,36 @@ class RedisNicknameReservationAdapterIntegrationTest {
 	}
 
 	@Test
+	void verificationDuringReplacementDoesNotReportRedisFailure() throws Exception {
+		store.reserve("signup:owner", "first", "First");
+		var executor = Executors.newSingleThreadExecutor();
+		try {
+			var writer = executor.submit(() -> {
+				for (int i = 0; i < 100; i++) {
+					String key = i % 2 == 0 ? "second" : "first";
+					store.reserve("signup:owner", key, key);
+				}
+			});
+			for (int i = 0; i < 100; i++) {
+				store.loadVerified("signup:owner", "first");
+			}
+			writer.get(10, TimeUnit.SECONDS);
+		} finally {
+			executor.shutdownNow();
+		}
+	}
+
+	@Test
+	void verificationDistinguishesOtherOwnerFromMalformedReservation() {
+		store.reserve("signup:owner", "first", "First");
+		assertThatThrownBy(() -> store.loadVerified("signup:other", "first"))
+				.isInstanceOf(NicknameReservationConflictException.class);
+		template.opsForHash().delete("nickname-reservations:v1:{nickname-holds-v1}:owner:signup:owner", "version");
+		assertThatThrownBy(() -> store.loadVerified("signup:owner", "first"))
+				.isInstanceOf(NicknameReservationUnavailableException.class);
+	}
+
+	@Test
 	void sameOwnerSameNicknameKeepsOriginalVersionAndExpiry() {
 		NicknameReservationResult first = store.reserve("signup:owner-a", "identity-1", "Name");
 		NicknameReservationResult second = store.reserve("signup:owner-a", "identity-1", "Name");
@@ -194,6 +224,78 @@ class RedisNicknameReservationAdapterIntegrationTest {
 	}
 
 	@Test
+	void verificationRejectsMalformedExpiryBeforeConflictOrExpiration() {
+		String owner = "signup:owner";
+		String target = "nickname-reservations:v1:{nickname-holds-v1}:nickname:first";
+		String ownerRecord = "nickname-reservations:v1:{nickname-holds-v1}:owner:" + owner;
+		store.reserve(owner, "first", "First");
+		Object original = template.opsForHash().get(target, "expiresAt");
+		for (String malformed : List.of("1.5", "9999999999999.5", "1e12", "9007199254740992")) {
+			template.opsForHash().put(target, "expiresAt", malformed);
+			assertThatThrownBy(() -> store.loadVerified("signup:other", "first"))
+					.isInstanceOf(NicknameReservationUnavailableException.class);
+			assertThatThrownBy(() -> store.loadVerified(owner, "first"))
+					.isInstanceOf(NicknameReservationUnavailableException.class);
+		}
+		template.opsForHash().put(target, "expiresAt", original);
+		template.opsForHash().put(ownerRecord, "expiresAt", "1.5");
+		assertThatThrownBy(() -> store.loadVerified(owner, "first"))
+				.isInstanceOf(NicknameReservationUnavailableException.class);
+
+		template.opsForHash().put(ownerRecord, "expiresAt", "2");
+		template.opsForHash().put(target, "expiresAt", "1");
+		assertThatThrownBy(() -> store.loadVerified(owner, "first"))
+				.isInstanceOf(NicknameReservationUnavailableException.class);
+		assertThat(store.loadVerified("signup:other", "first")).isEmpty();
+
+		template.opsForHash().put(ownerRecord, "expiresAt", "1");
+		assertThat(store.loadVerified(owner, "first")).isEmpty();
+		assertThat(store.loadVerified("signup:other", "first")).isEmpty();
+	}
+
+	@Test
+	void verificationChecksForeignReservationWithoutHashReadsOrRetries() {
+		store.reserve("signup:owner-a", "first", "First");
+		store.reserve("signup:owner-b", "other", "Other");
+		AtomicInteger reads = new AtomicInteger();
+		HashReadCountingTemplate counting = new HashReadCountingTemplate(connection, reads, () ->
+				store.reserve("signup:owner-a", "replacement", "Replacement"));
+		counting.afterPropertiesSet();
+		var reader = new RedisNicknameReservationAdapter(counting);
+
+		assertThatThrownBy(() -> reader.loadVerified("signup:owner-b", "first"))
+				.isInstanceOf(NicknameReservationConflictException.class);
+		assertThat(reads).hasValue(0);
+		assertThat(counting.scripts).hasValue(1);
+	}
+
+	@Test
+	void verificationRejectsBlankOwnerVersionAndDisplayName() {
+		String owner = "signup:owner";
+		String target = "nickname-reservations:v1:{nickname-holds-v1}:nickname:first";
+		String ownerRecord = "nickname-reservations:v1:{nickname-holds-v1}:owner:" + owner;
+		store.reserve(owner, "first", "First");
+		for (String field : List.of("ownerKey", "version", "nickname")) {
+			Object original = template.opsForHash().get(target, field);
+			for (String blank : List.of("", " \u2003 ")) {
+				template.opsForHash().put(target, field, blank);
+				assertThatThrownBy(() -> store.loadVerified("signup:other", "first"))
+						.isInstanceOf(NicknameReservationUnavailableException.class);
+			}
+			template.opsForHash().put(target, field, original);
+		}
+		for (String field : List.of("version", "nickname")) {
+			Object original = template.opsForHash().get(ownerRecord, field);
+			template.opsForHash().put(ownerRecord, field, " \u2003 ");
+			assertThatThrownBy(() -> store.loadVerified(owner, "first"))
+					.isInstanceOf(NicknameReservationUnavailableException.class);
+			template.opsForHash().put(ownerRecord, field, original);
+		}
+		NicknameReservationResult emptyKey = store.reserve(owner, "", "Visible");
+		assertThat(store.loadVerified(owner, "")).contains(emptyKey);
+	}
+
+	@Test
 	void loadUsesSingleOwnerSnapshotWhenReservationChangesImmediatelyAfterRead() {
 		String owner = "user:owner-a";
 		NicknameReservationResult original = store.reserve(owner, "identity-0", "Initial");
@@ -244,6 +346,7 @@ class RedisNicknameReservationAdapterIntegrationTest {
 
 	private static final class HashReadCountingTemplate extends StringRedisTemplate {
 		private final AtomicInteger reads;
+		private final AtomicInteger scripts = new AtomicInteger();
 		private final Runnable afterRead;
 		private final java.util.concurrent.atomic.AtomicBoolean changed = new java.util.concurrent.atomic.AtomicBoolean();
 
@@ -251,6 +354,12 @@ class RedisNicknameReservationAdapterIntegrationTest {
 			super(connection);
 			this.reads = reads;
 			this.afterRead = afterRead;
+		}
+
+		@Override
+		public <T> T execute(RedisScript<T> script, List<String> keys, Object... args) {
+			scripts.incrementAndGet();
+			return super.execute(script, keys, args);
 		}
 
 		@Override
@@ -377,7 +486,7 @@ class RedisNicknameReservationAdapterIntegrationTest {
 		store.reserve("user:owner-a", "identity-1", "Name");
 		template.opsForHash().delete("nickname-reservations:v1:{nickname-holds-v1}:nickname:identity-1", "version");
 
-		assertThatThrownBy(() -> store.isReservedByOther("identity-1", "user:owner-b"))
+		assertThatThrownBy(() -> store.loadVerified("user:owner-b", "identity-1"))
 				.isInstanceOf(NicknameReservationUnavailableException.class);
 	}
 

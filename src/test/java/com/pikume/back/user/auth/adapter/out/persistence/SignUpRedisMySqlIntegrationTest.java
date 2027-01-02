@@ -24,7 +24,6 @@ import com.pikume.back.user.application.service.UserProfileCommandService;
 import com.pikume.back.user.application.port.out.ResolveFixedCharacterAvatarPort;
 import com.pikume.back.user.domain.vo.Nickname;
 import com.pikume.back.user.auth.adapter.out.cache.RedisEmailVerificationAdapter;
-import com.pikume.back.user.auth.application.exception.AuthErrorCode;
 import com.pikume.back.user.auth.application.exception.AuthException;
 import com.pikume.back.user.auth.application.port.out.CheckSignUpCharacterSelectionPort;
 import com.pikume.back.user.auth.application.port.out.EmailVerificationOperationsAlertPort;
@@ -153,6 +152,7 @@ class SignUpRedisMySqlIntegrationTest {
 		String email = "signup-flow@example.com";
 		RedisEmailVerificationAdapter store = new RedisEmailVerificationAdapter(redis);
 		verifyCode(store, email, "123456");
+		reserveSignup(email, "signup-flow-nickname");
 		AuthService signup = authService(store, mock(EmailVerificationOperationsAlertPort.class));
 
 		signup.signUp(command(email, "signup-flow-nickname"));
@@ -163,34 +163,21 @@ class SignUpRedisMySqlIntegrationTest {
 	}
 
 	@Test
-	void signupWithAnotherNicknameCommitsThenConditionallyClearsSignupOwnersCapturedHold() {
+	void signupWithAnotherNicknamePreservesReservationAndProof() {
 		String email = "replace-hold@example.com";
 		RedisEmailVerificationAdapter proofStore = new RedisEmailVerificationAdapter(redis);
 		verifyCode(proofStore, email, "123456");
-		NicknameReservationStorePort delegate = new RedisNicknameReservationAdapter(redis);
+		NicknameReservationStorePort reservations = new RedisNicknameReservationAdapter(redis);
 		String owner = "signup:" + EmailVerificationService.hash(email);
-		NicknameReservationResult existing = delegate.reserve(owner,
-				new MySqlNicknameIdentityAdapter(jdbcTemplate).keyFor(new Nickname("reserved-a")), "Reserved A");
-		AtomicBoolean accountVisibleAtCleanup = new AtomicBoolean();
-		AtomicBoolean cleanupWasOutsideTransaction = new AtomicBoolean();
-		AtomicBoolean firstCleanupObserved = new AtomicBoolean();
-		NicknameReservationStorePort reservations = new ObservedReservationStore(delegate,
-				() -> {
-					if (firstCleanupObserved.compareAndSet(false, true)) {
-						accountVisibleAtCleanup.set(users.findByEmail(new Email(email)).isPresent());
-						cleanupWasOutsideTransaction.set(!org.springframework.transaction.support.TransactionSynchronizationManager
-								.isActualTransactionActive());
-					}
-				});
+		NicknameReservationResult existing = reserveSignup(email, "reserved-a");
 
-		authService(proofStore, mock(EmailVerificationOperationsAlertPort.class), transactions, reservations)
-				.signUp(command(email, "signup-b"));
-
-		assertThat(users.findByEmail(new Email(email))).isPresent();
-		assertThat(reservations.load(owner)).isEmpty();
-		assertThat(accountVisibleAtCleanup).isTrue();
-		assertThat(cleanupWasOutsideTransaction).isTrue();
-		assertThat(delegate.releaseIfVersionMatches(owner, existing.nicknameKey(), existing.version())).isFalse();
+		assertThatThrownBy(() -> authService(proofStore, mock(EmailVerificationOperationsAlertPort.class),
+				transactions, reservations).signUp(command(email, "signup-b")))
+				.isInstanceOf(com.pikume.back.user.application.exception.NicknameReservationRequiredException.class);
+		assertThat(users.findByEmail(new Email(email))).isEmpty();
+		assertThat(reservations.load(owner)).contains(existing);
+		assertThat(proofStore.loadProof(EmailVerificationService.hash(email),
+				EmailVerificationService.hash(SIGNUP_TOKEN))).isPresent();
 	}
 
 	@Test
@@ -200,7 +187,7 @@ class SignUpRedisMySqlIntegrationTest {
 		verifyCode(proofStore, email, "123456");
 		NicknameReservationStorePort reservations = new RedisNicknameReservationAdapter(redis);
 		String owner = "signup:" + EmailVerificationService.hash(email);
-		NicknameReservationResult existing = reservations.reserve(owner, "hold-key", "Hold A");
+		NicknameReservationResult existing = reserveSignup(email, "rollback-name");
 		SignUpTransactionPort insertThenFail = new SignUpTransactionAdapter(new RecordUserAccountPort() {
 			@Override
 			public User recordUserAccount(User user) {
@@ -398,12 +385,13 @@ class SignUpRedisMySqlIntegrationTest {
 				return proof;
 			}
 		};
+		reserveSignup(email, "concurrent-one");
 		AuthService signup = authService(bothReadTheProof, mock(EmailVerificationOperationsAlertPort.class));
 		LocalDateTime beforeConcurrentSignup = LocalDateTime.now(ZoneOffset.UTC);
 		List<SignupOutcome> outcomes;
 		try {
 			var first = executor.submit(() -> trySignup(signup, command(email, "concurrent-one"), start));
-			var second = executor.submit(() -> trySignup(signup, command(email, "concurrent-two"), start));
+			var second = executor.submit(() -> trySignup(signup, command(email, "concurrent-one"), start));
 			outcomes = List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS));
 		} finally {
 			executor.shutdownNow();
@@ -412,7 +400,9 @@ class SignUpRedisMySqlIntegrationTest {
 		LocalDateTime afterConcurrentSignup = LocalDateTime.now(ZoneOffset.UTC);
 		assertThat(outcomes).filteredOn(outcome -> outcome.errorCode() == null).hasSize(1);
 		assertThat(outcomes).filteredOn(outcome -> outcome.errorCode() != null)
-				.extracting(SignupOutcome::errorCode).containsExactly(AuthErrorCode.EMAIL_ALREADY_EXISTS);
+				.extracting(SignupOutcome::errorCode)
+				.allMatch(code -> List.of("EMAIL_ALREADY_EXISTS", "NICKNAME_ALREADY_EXISTS",
+						"NICKNAME_RESERVATION_REQUIRED").contains(code));
 
 		String winningNickname = outcomes.stream()
 				.filter(outcome -> outcome.errorCode() == null)
@@ -438,6 +428,7 @@ class SignUpRedisMySqlIntegrationTest {
 		};
 		EmailVerificationOperationsAlertPort alerts = mock(EmailVerificationOperationsAlertPort.class);
 
+		reserveSignup(email, "cleanup-nickname");
 		authService(failingCleanup, alerts).signUp(command(email, "cleanup-nickname"));
 
 		assertThat(users.findByEmail(new Email(email))).isPresent();
@@ -501,8 +492,8 @@ class SignUpRedisMySqlIntegrationTest {
 		}
 
 		@Override
-		public boolean isReservedByOther(String nicknameKey, String ownerKey) {
-			return delegate.isReservedByOther(nicknameKey, ownerKey);
+		public Optional<NicknameReservationResult> loadVerified(String ownerKey, String nicknameKey) {
+			return delegate.loadVerified(ownerKey, nicknameKey);
 		}
 
 		@Override
@@ -553,11 +544,19 @@ class SignUpRedisMySqlIntegrationTest {
 			signup.signUp(command);
 			return new SignupOutcome(command.nickname(), null);
 		} catch (AuthException exception) {
-			return new SignupOutcome(command.nickname(), exception.getErrorCode());
+			return new SignupOutcome(command.nickname(), exception.getErrorCode().name());
+		} catch (com.pikume.back.user.application.exception.NicknameReservationRequiredException exception) {
+			return new SignupOutcome(command.nickname(), "NICKNAME_RESERVATION_REQUIRED");
 		}
 	}
 
-	private record SignupOutcome(String nickname, AuthErrorCode errorCode) {
+	private record SignupOutcome(String nickname, String errorCode) {
+	}
+
+	private NicknameReservationResult reserveSignup(String email, String nickname) {
+		String key = new MySqlNicknameIdentityAdapter(jdbcTemplate).keyFor(new Nickname(nickname));
+		return new RedisNicknameReservationAdapter(redis).reserve(
+				"signup:" + EmailVerificationService.hash(email), key, nickname);
 	}
 
 	private static SignUpCommand command(String email, String nickname) {

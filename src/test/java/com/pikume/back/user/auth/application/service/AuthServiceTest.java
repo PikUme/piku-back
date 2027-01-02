@@ -100,8 +100,9 @@ class AuthServiceTest {
 	@BeforeEach
 	void configureNicknameWritePorts() {
 		lenient().when(nicknameIdentityPort.keyFor(any())).thenReturn("nickname-key");
-		lenient().when(nicknameReservationStorePort.isReservedByOther(any(), any())).thenReturn(false);
-		lenient().when(nicknameReservationStorePort.load(any())).thenReturn(Optional.empty());
+		lenient().when(nicknameReservationStorePort.loadVerified(any(), any())).thenAnswer(invocation ->
+				Optional.of(new com.pikume.back.user.application.dto.NicknameReservationResult(
+						"테스트", invocation.getArgument(1), "hold-version", LocalDateTime.now().plusMinutes(10))));
 	}
 
 	@Nested
@@ -172,6 +173,22 @@ class AuthServiceTest {
 		}
 
 		@Test
+		@DisplayName("본인의 닉네임 예약이 없으면 회원과 동의 이력을 저장하지 않는다")
+		void rejectsMissingNicknameReservation() {
+			SignUpCommand command = signUpCommand("test@piku.store", "abc@123", "테스트", 1L, "signup-proof-token");
+			given(emailVerificationStorePort.loadProof(EmailVerificationService.hash("test@piku.store"),
+					EmailVerificationService.hash("signup-proof-token")))
+					.willReturn(Optional.of(new SignupEmailProof("proof-version", "hash", LocalDateTime.now().plusMinutes(10))));
+			given(checkSignUpCharacterSelectionPort.isSelectableFixedCharacter(1L)).willReturn(true);
+			given(nicknameReservationStorePort.loadVerified(any(), any())).willReturn(Optional.empty());
+
+			assertThatThrownBy(() -> authService.signUp(command))
+					.isInstanceOf(com.pikume.back.user.application.exception.NicknameReservationRequiredException.class);
+			then(signUpTransactionPort).shouldHaveNoInteractions();
+			then(emailVerificationStorePort).should(never()).removeProofIfVersionMatches(any(), any());
+		}
+
+		@Test
 		@DisplayName("유효한 요청으로 회원가입에 성공한다")
 		void signupSuccess() throws Exception {
 			SignUpCommand dto = signUpCommand("test@piku.store", "abc@123", " \u2003테스트\u3000 ", 1L, "signup-proof-token");
@@ -181,9 +198,9 @@ class AuthServiceTest {
 			given(passwordProtectionPort.protect("abc@123")).willReturn("encodedPw");
 			given(checkSignUpCharacterSelectionPort.isSelectableFixedCharacter(1L)).willReturn(true);
 			given(signUpTransactionPort.register(any(User.class), any(UserAgreementAcceptance.class)))
-					.willAnswer(invocation -> invocation.getArgument(0));
+					.willReturn(new User("user-id", "test@piku.store", "encodedPw", "테스트", 1L));
 
-			authService.signUp(dto);
+			assertThat(authService.signUp(dto)).isEqualTo("user-id");
 
 			then(signUpTransactionPort).should().register(argThat(user ->
 					Long.valueOf(1L).equals(user.getCharacterId()) && "테스트".equals(user.getNickname())),
@@ -191,6 +208,25 @@ class AuthServiceTest {
 			then(emailVerificationStorePort).should().removeProofIfVersionMatches(
 					EmailVerificationService.hash("test@piku.store"), "proof-version");
 			then(recordCompletedEmailVerificationPort).shouldHaveNoInteractions();
+		}
+
+		@Test
+		@DisplayName("가입 커밋 후 인증 정리와 운영 알림이 실패해도 가입 성공을 유지한다")
+		void cleanupFailureDoesNotUndoSignup() {
+			SignUpCommand command = signUpCommand("test@piku.store", "abc@123", "테스트", 1L, "signup-proof-token");
+			given(emailVerificationStorePort.loadProof(EmailVerificationService.hash("test@piku.store"),
+					EmailVerificationService.hash("signup-proof-token")))
+					.willReturn(Optional.of(new SignupEmailProof("proof-version", "hash", LocalDateTime.now().plusMinutes(10))));
+			given(checkSignUpCharacterSelectionPort.isSelectableFixedCharacter(1L)).willReturn(true);
+			given(signUpTransactionPort.register(any(User.class), any(UserAgreementAcceptance.class)))
+					.willAnswer(invocation -> invocation.getArgument(0));
+			given(emailVerificationStorePort.removeProofIfVersionMatches(any(), any()))
+					.willThrow(new IllegalStateException());
+			org.mockito.BDDMockito.willThrow(new IllegalStateException()).given(verificationAlerts)
+					.signupProofCleanupFailed("IllegalStateException");
+
+			org.assertj.core.api.Assertions.assertThatCode(() -> authService.signUp(command)).doesNotThrowAnyException();
+			then(verificationAlerts).should().signupProofCleanupFailed("IllegalStateException");
 		}
 
 		@Test

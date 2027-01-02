@@ -10,9 +10,15 @@ public interface NicknameReservationStorePort {
 
 	Optional<NicknameReservationResult> load(String ownerKey);
 
-	boolean isHeldBy(String nicknameKey, String ownerKey);
+	/**
+	 * Returns the current matching reservation after validating both indexes.
+	 * Expiry is determined by the reservation store clock. A valid reservation
+	 * owned by another user raises a conflict, and inconsistent indexes raise
+	 * an availability error.
+	 */
+	Optional<NicknameReservationResult> loadVerified(String ownerKey, String nicknameKey);
 
-	boolean isReservedByOther(String nicknameKey, String ownerKey);
+	boolean isHeldBy(String nicknameKey, String ownerKey);
 
 	boolean releaseIfVersionMatches(String ownerKey, String nicknameKey, String version);
 }

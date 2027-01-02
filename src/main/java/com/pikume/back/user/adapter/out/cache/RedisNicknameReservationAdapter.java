@@ -65,6 +65,59 @@ public class RedisNicknameReservationAdapter implements NicknameReservationStore
 		redis.call('PEXPIREAT', KEYS[2], expiresAt)
 		return 'RESERVED|' .. version .. '|' .. expiresAt .. '|' .. displayName
 		""", String.class);
+	private static final DefaultRedisScript<String> VERIFY = stringScript("""
+			local function blank(value)
+				if not value then return true end
+				local remaining = string.gsub(value, '%s', '')
+				-- UTF-8 encodings of Java String.isBlank whitespace outside Lua %s.
+				for _, whitespace in ipairs({
+					string.char(28), string.char(29), string.char(30), string.char(31),
+					string.char(225,154,128), string.char(226,128,128), string.char(226,128,129), string.char(226,128,130),
+					string.char(226,128,131), string.char(226,128,132), string.char(226,128,133), string.char(226,128,134),
+					string.char(226,128,136), string.char(226,128,137), string.char(226,128,138), string.char(226,128,168),
+					string.char(226,128,169), string.char(226,129,159), string.char(227,128,128)
+				}) do
+					remaining = string.gsub(remaining, whitespace, '')
+				end
+				return remaining == ''
+			end
+			local function millis(value)
+				if not value or not string.match(value, '^%d+$') then return nil end
+				local number = tonumber(value)
+				if not number or number > 9007199254740991 then return nil end
+				return number
+			end
+			local time = redis.call('TIME')
+			local now = time[1] * 1000 + math.floor(time[2] / 1000)
+			local ownerNicknameKey = redis.call('HGET', KEYS[2], 'nicknameKey')
+			if redis.call('EXISTS', KEYS[2]) == 1 and
+				(not ownerNicknameKey or blank(redis.call('HGET', KEYS[2], 'version'))
+				or blank(redis.call('HGET', KEYS[2], 'nickname'))
+				or not millis(redis.call('HGET', KEYS[2], 'expiresAt'))) then return 'INVALID' end
+			local actualOwner = redis.call('HGET', KEYS[1], 'ownerKey')
+			if blank(actualOwner) then
+				if redis.call('EXISTS', KEYS[1]) == 1 or ownerNicknameKey == ARGV[2] then return 'INVALID' end
+				return 'ABSENT'
+			end
+			local expiryText = redis.call('HGET', KEYS[1], 'expiresAt')
+			local expiry = millis(expiryText)
+			local version = redis.call('HGET', KEYS[1], 'version')
+			local name = redis.call('HGET', KEYS[1], 'nickname')
+			if not expiry or blank(version) or blank(name) or redis.call('HGET', KEYS[1], 'nicknameKey') ~= ARGV[2] then
+				return 'INVALID'
+			end
+			if actualOwner ~= ARGV[1] then
+				if ownerNicknameKey == ARGV[2] then return 'INVALID' end
+				if expiry <= now then return 'ABSENT' end
+				return 'CONFLICT'
+			end
+			if redis.call('HGET', KEYS[2], 'nicknameKey') ~= ARGV[2]
+				or redis.call('HGET', KEYS[2], 'version') ~= version
+				or redis.call('HGET', KEYS[2], 'nickname') ~= name
+				or redis.call('HGET', KEYS[2], 'expiresAt') ~= expiryText then return 'INVALID' end
+			if expiry <= now then return 'ABSENT' end
+			return 'VALID|' .. version .. '|' .. expiryText .. '|' .. name
+			""", String.class);
 	private static final DefaultRedisScript<Long> RELEASE = longScript("""
 			local ownerExists = redis.call('EXISTS', KEYS[1])
 			local nicknameExists = redis.call('EXISTS', KEYS[2])
@@ -133,6 +186,26 @@ public class RedisNicknameReservationAdapter implements NicknameReservationStore
 	}
 
 	@Override
+	public Optional<NicknameReservationResult> loadVerified(String ownerKey, String nicknameKey) {
+		String result = execute(VERIFY, List.of(nicknameRedisKey(nicknameKey), ownerRedisKey(ownerKey)),
+				"reservation_read", ownerKey, nicknameKey);
+		String[] parts = result.split("[|]", 4);
+		return switch (parts[0]) {
+			case "ABSENT" -> Optional.empty();
+			case "CONFLICT" -> throw new NicknameReservationConflictException();
+			case "VALID" -> {
+				try {
+					yield Optional.of(new NicknameReservationResult(parts[3], nicknameKey, parts[1],
+							LocalDateTime.ofInstant(Instant.ofEpochMilli(Long.parseLong(parts[2])), KST)));
+				} catch (RuntimeException exception) {
+					throw unavailable("reservation_consistency", exception);
+				}
+			}
+			default -> throw unavailable("reservation_consistency", null);
+		};
+	}
+
+	@Override
 	public boolean isHeldBy(String nicknameKey, String ownerKey) {
 		try {
 			Map<Object, Object> target = read(nicknameRedisKey(nicknameKey), "reservation_read");
@@ -146,13 +219,6 @@ public class RedisNicknameReservationAdapter implements NicknameReservationStore
 		}
 	}
 
-	@Override
-	public boolean isReservedByOther(String nicknameKey, String ownerKey) {
-		Map<Object, Object> target = read(nicknameRedisKey(nicknameKey), "reservation_read");
-		if (target.isEmpty()) return false;
-		validateNicknameRecord(target, nicknameKey);
-		return !ownerKey.equals(target.get("ownerKey"));
-	}
 
 	@Override
 	public boolean releaseIfVersionMatches(String ownerKey, String nicknameKey, String version) {

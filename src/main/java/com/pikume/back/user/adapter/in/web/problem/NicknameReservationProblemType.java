@@ -6,6 +6,7 @@ import org.springframework.http.HttpStatus;
 import java.net.URI;
 
 public enum NicknameReservationProblemType implements ApiProblemType {
+	REQUIRED("https://api.pikume.com/problems/user/nickname-reservation-required", HttpStatus.CONFLICT, "Conflict"),
 	TOKEN_INVALID("https://api.pikume.com/problems/nickname-reservation/token-invalid", HttpStatus.BAD_REQUEST, "Bad Request"),
 	EMAIL_ALREADY_EXISTS("https://api.pikume.com/problems/auth/email-already-exists", HttpStatus.CONFLICT, "Conflict"),
 	NICKNAME_CONFLICT("https://api.pikume.com/problems/user/nickname-conflict", HttpStatus.CONFLICT, "Conflict"),
