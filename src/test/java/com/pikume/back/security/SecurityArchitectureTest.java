@@ -131,7 +131,6 @@ class SecurityArchitectureTest {
 				.filter(path -> !path.toString().contains("/security/adapter/out/"))
 				.map(Path::toString)
 				.toList()).isEmpty();
-		assertThat(SECURITY.resolve("adapter/out/persistence/RefreshSessionEntity.java")).exists();
 	}
 
 	@Test

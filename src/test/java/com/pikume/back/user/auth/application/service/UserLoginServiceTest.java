@@ -36,15 +36,15 @@ class UserLoginServiceTest {
 						"user-1", "protected", "pikume",
 						new UserAvatarReference("avatar", false, false))));
 		given(passwords.matches("raw", "protected")).willReturn(true);
-		given(tokens.generateAccessToken("user-1")).willReturn("access");
+		given(tokens.generateAccessToken(org.mockito.ArgumentMatchers.eq("user-1"), org.mockito.ArgumentMatchers.anyString())).willReturn("access");
 		given(tokens.generateRefreshToken()).willReturn("refresh");
 
 		var result = service.login(new LoginCommand("user@example.com", "raw", "device-1"));
 
 		assertThat(result.accessToken()).isEqualTo("access");
 		assertThat(result.userInfo().nickname()).isEqualTo("pikume");
-		then(sessions).should().storeSession(new RefreshSessionPort.RefreshSession(
-				"user-1-device-1", "refresh", "user-1"));
+		then(sessions).should().startSession(org.mockito.ArgumentMatchers.eq("user-1"), org.mockito.ArgumentMatchers.eq("device-1"),
+				org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.eq("refresh"));
 	}
 
 	@Test

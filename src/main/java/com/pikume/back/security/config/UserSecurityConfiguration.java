@@ -41,6 +41,7 @@ public class UserSecurityConfiguration {
 	public SecurityFilterChain userSecurityFilterChain(HttpSecurity http) throws Exception {
 		List<String> permittedPaths = new ArrayList<>(Arrays.asList(
 				"/api/auth/login",
+				"/api/auth/logout",
 				"/api/auth/reissue",
 				"/api/auth/signup",
 				"/api/auth/signup/nickname-reservations",

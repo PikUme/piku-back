@@ -51,6 +51,9 @@ class LoginControllerTest {
 	private LoginController loginController;
 
 	@Mock
+	private com.pikume.back.security.adapter.out.token.JwtTokenProvider jwtTokenProvider;
+
+	@Mock
 	private LoginUseCase loginUseCase;
 
 	@Mock
@@ -72,6 +75,7 @@ class LoginControllerTest {
 	@BeforeEach
 	void setUp() {
 		loginController = new LoginController(
+				jwtTokenProvider,
 				loginUseCase,
 				reissueSessionUseCase,
 				logoutUseCase,
@@ -178,11 +182,14 @@ class LoginControllerTest {
 	void reissueReturnsMessageResponseWhenSuccessful() throws Exception {
 		given(cookieUtils.getCookieValue(any(), anyString())).willReturn("valid-refresh-token");
 		given(reissueSessionUseCase.reissueSession("valid-refresh-token"))
-				.willReturn(new ReissueSessionResult("new-access-token", "valid-refresh-token", 1800L, 604800L));
+				.willReturn(new ReissueSessionResult("new-access-token", "rotated-refresh-token", 1800L, 42L));
 
 		mockMvc.perform(post("/api/auth/reissue"))
 				.andExpect(status().isOk())
 				.andExpect(header().string("Authorization", "Bearer new-access-token"))
+				.andExpect(header().string("Set-Cookie", containsString("rn=rotated-refresh-token")))
+				.andExpect(header().string("Set-Cookie", containsString("Max-Age=42")))
+				.andExpect(header().string("Set-Cookie", containsString("SameSite=Lax")))
 				.andExpect(jsonPath("$.message").value("토큰 재발급 성공"));
 
 		then(reissueSessionUseCase).should().reissueSession("valid-refresh-token");
@@ -199,18 +206,57 @@ class LoginControllerTest {
 	}
 
 	@Test
-	@DisplayName("POST /api/auth/logout은 성공 시 MessageResponse를 반환한다")
+	@DisplayName("일치하는 웹 세션만 로그아웃한다")
 	void logoutReturnsMessageResponseWhenSuccessful() {
 		MockHttpServletRequest request = new MockHttpServletRequest();
+		request.addHeader(HttpHeaders.AUTHORIZATION, "Bearer access");
 		request.addHeader(AuthWebConstants.DEVICE_ID_HEADER, "ios");
+		given(jwtTokenProvider.verifyLogoutToken("Bearer access")).willReturn(java.util.Optional.of(
+				new com.pikume.back.security.adapter.out.token.JwtTokenProvider.LogoutClaims("user1", "sid", false)));
+		given(logoutUseCase.logout("user1", "sid", "ios", null, false)).willReturn(LogoutUseCase.Result.MATCHED);
 
-		ResponseEntity<?> response = loginController.logout(
-				new UserPrincipal("user1", "pikume"),
-				request);
+		ResponseEntity<?> response = loginController.logout(request);
 
 		assertThat(response.getStatusCode().value()).isEqualTo(200);
 		assertThat(response.getHeaders().getFirst("Set-Cookie")).isNotNull();
 		assertThat(response.getBody()).isEqualTo(new MessageResponse("로그아웃 완료"));
-		then(logoutUseCase).should().logout("user1", "ios");
 	}
+
+	@Test
+	void unavailableStoreReturnsProblemDetailsWithoutClearingCookie() throws Exception {
+		var mvc = MockMvcBuilders.standaloneSetup(loginController)
+				.setControllerAdvice(new RefreshSessionExceptionHandler(problemDetailFactory)).build();
+		given(cookieUtils.getCookieValue(any(), anyString())).willReturn("refresh");
+		given(reissueSessionUseCase.reissueSession("refresh")).willThrow(
+				new com.pikume.back.user.auth.application.exception.RefreshSessionStoreUnavailableException());
+
+		mvc.perform(post("/api/auth/reissue"))
+				.andExpect(status().isServiceUnavailable())
+				.andExpect(header().doesNotExist("Set-Cookie"))
+				.andExpect(jsonPath("$.status").value(503))
+				.andExpect(jsonPath("$.detail").value("인증 세션 저장소를 사용할 수 없습니다."))
+				.andExpect(jsonPath("$.type").value("https://api.pikume.com/problems/security/session-store-unavailable"))
+				.andExpect(jsonPath("$.instance").value("/api/auth/reissue"));
+	}
+
+	@Test
+	void logoutStoreFailureKeepsCookieAndReturnsProblemDetails() throws Exception {
+		var mvc = MockMvcBuilders.standaloneSetup(loginController)
+				.setControllerAdvice(new RefreshSessionExceptionHandler(problemDetailFactory)).build();
+		given(jwtTokenProvider.verifyLogoutToken("Bearer access")).willReturn(java.util.Optional.of(
+				new com.pikume.back.security.adapter.out.token.JwtTokenProvider.LogoutClaims("user", "sid", false)));
+		given(cookieUtils.getCookieValue(any(), anyString())).willReturn("refresh");
+		given(logoutUseCase.logout("user", "sid", "phone", "refresh", false)).willThrow(
+				new com.pikume.back.user.auth.application.exception.RefreshSessionStoreUnavailableException());
+
+		mvc.perform(post("/api/auth/logout").header(HttpHeaders.AUTHORIZATION, "Bearer access")
+						.header("Device-Id", "phone").cookie(new jakarta.servlet.http.Cookie("rn", "refresh")))
+				.andExpect(status().isServiceUnavailable())
+				.andExpect(header().doesNotExist("Set-Cookie"))
+				.andExpect(jsonPath("$.status").value(503))
+				.andExpect(jsonPath("$.detail").value("인증 세션 저장소를 사용할 수 없습니다."))
+				.andExpect(jsonPath("$.type").value("https://api.pikume.com/problems/security/session-store-unavailable"))
+				.andExpect(jsonPath("$.instance").value("/api/auth/logout"));
+	}
+
 }

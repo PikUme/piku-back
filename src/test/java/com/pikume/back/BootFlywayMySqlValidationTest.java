@@ -110,7 +110,7 @@ class BootFlywayMySqlValidationTest {
 				userId, "unused", "validation-user",
 				new UserAvatarReference("https://example.test/avatar.webp", true, true));
 		given(queryUserIdentityUseCase.queryUserIdentityById(userId)).willReturn(Optional.of(user));
-		String token = jwtTokenProvider.generateAccessToken(userId);
+		String token = jwtTokenProvider.generateAccessToken(userId, "session-1");
 		HttpResponse<String> docs = get("/v3/api-docs", token);
 		assertThat(docs.statusCode()).isEqualTo(200);
 		JsonNode document = objectMapper.readTree(docs.body());

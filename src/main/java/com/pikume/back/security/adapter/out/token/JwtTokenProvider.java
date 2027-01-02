@@ -13,6 +13,7 @@ import org.springframework.stereotype.Component;
 import javax.crypto.SecretKey;
 import java.util.Date;
 import java.util.List;
+import java.util.Optional;
 
 @Slf4j
 @Component
@@ -21,7 +22,7 @@ public class JwtTokenProvider {
 	@Value("${jwt.secret}")
 	private String secretKey;
 
-	public String generateAccessToken(String userId) {
+	public String generateAccessToken(String userId, String sessionId) {
 		log.debug("event=access_token_generation_requested");
 
 		Date now = new Date();
@@ -30,6 +31,7 @@ public class JwtTokenProvider {
 		log.debug("event=access_token_generated expiresAt={}", expiry);
 		return Jwts.builder()
 				.subject(userId)
+				.claim("sid", sessionId)
 				.claim("roles", List.of("ROLE_USER"))
 				.issuedAt(now)
 				.expiration(expiry)
@@ -37,17 +39,28 @@ public class JwtTokenProvider {
 				.compact();
 	}
 
-	public String generateRefreshToken() {
-		log.debug("event=refresh_token_generation_requested");
+	public record LogoutClaims(String userId, String sessionId, boolean expired) { }
 
-		Date now = new Date();
-		Date expiry = new Date(now.getTime() + UserTokenSettings.REFRESH_TOKEN_EXPIRATION_MILLIS);
-
-		log.debug("event=refresh_token_generated expiresAt={}", expiry);
-		return Jwts.builder()
-				.expiration(expiry)
-				.signWith(signingKey())
-				.compact();
+	public Optional<LogoutClaims> verifyLogoutToken(String token) {
+		if (token == null || !token.startsWith(AuthWebConstants.BEARER_PREFIX)) return Optional.empty();
+		try {
+			Claims claims;
+			boolean expired = false;
+			try {
+				claims = parseClaims(cleanToken(token));
+			} catch (io.jsonwebtoken.ExpiredJwtException exception) {
+				claims = exception.getClaims();
+				expired = true;
+			}
+			String user = claims.getSubject();
+			String session = claims.get("sid", String.class);
+			if (user == null || user.isBlank()) {
+				return Optional.empty();
+			}
+			return Optional.of(new LogoutClaims(user, session, expired));
+		} catch (RuntimeException exception) {
+			return Optional.empty();
+		}
 	}
 
 	public String getUserIdFromToken(String token) {

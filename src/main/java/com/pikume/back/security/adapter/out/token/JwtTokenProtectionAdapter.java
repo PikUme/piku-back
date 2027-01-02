@@ -5,29 +5,29 @@ import com.pikume.back.user.auth.application.port.out.AuthenticationTokenPort;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
+import java.security.SecureRandom;
+import java.util.Base64;
+
 @Component
 @RequiredArgsConstructor
-public class JwtTokenProtectionAdapter implements AuthenticationTokenPort {
-
+class JwtTokenProtectionAdapter implements AuthenticationTokenPort {
 	private final JwtTokenProvider jwtTokenProvider;
+	private final SecureRandom random = new SecureRandom();
 
-	public String generateAccessToken(String userId) {
-		return jwtTokenProvider.generateAccessToken(userId);
+	@Override
+	public String generateAccessToken(String userId, String sessionId) {
+		return jwtTokenProvider.generateAccessToken(userId, sessionId);
 	}
 
+	@Override
 	public String generateRefreshToken() {
-		return jwtTokenProvider.generateRefreshToken();
+		byte[] bytes = new byte[32];
+		random.nextBytes(bytes);
+		return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
 	}
 
-	public boolean isTokenValid(String token) {
-		return jwtTokenProvider.validateToken(token);
-	}
-
+	@Override
 	public long accessTokenExpiresInSeconds() {
 		return UserTokenSettings.ACCESS_TOKEN_EXPIRATION_MILLIS / 1000L;
-	}
-
-	public long refreshTokenExpiresInSeconds() {
-		return UserTokenSettings.REFRESH_TOKEN_EXPIRATION_MILLIS / 1000L;
 	}
 }

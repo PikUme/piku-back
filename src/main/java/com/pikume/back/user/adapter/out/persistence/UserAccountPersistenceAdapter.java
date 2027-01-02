@@ -29,12 +29,12 @@ public class UserAccountPersistenceAdapter implements LoadUserForProfilePort, Lo
 
 	@Override
 	public Optional<User> loadForLogin(String email) {
-		return jpaRepository.findByEmail(new Email(email));
+		return jpaRepository.findByEmail(new Email(email)).filter(user -> !user.isWithdrawn());
 	}
 
 	@Override
 	public Optional<User> loadForSession(String userId) {
-		return jpaRepository.findById(userId);
+		return jpaRepository.findById(userId).filter(user -> !user.isWithdrawn());
 	}
 
 	@Override

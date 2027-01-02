@@ -122,7 +122,7 @@ class MobileAuthControllerTest {
 	@Test
 	@DisplayName("POST /api/mobile/auth/reissue는 성공 시 tokens를 body로 반환한다")
 	void reissueReturnsTokensBodyWhenSuccessful() throws Exception {
-		ReissueSessionResult result = new ReissueSessionResult("new-access", "refresh-token", 1800L, 604800L);
+		ReissueSessionResult result = new ReissueSessionResult("new-access", "rotated-token", 1800L, 42L);
 		given(reissueSessionUseCase.reissueSession("refresh-token")).willReturn(result);
 
 		mockMvc.perform(post("/api/mobile/auth/reissue")
@@ -133,10 +133,10 @@ class MobileAuthControllerTest {
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.message").value("토큰 재발급 성공"))
 				.andExpect(jsonPath("$.tokens.accessToken").value("new-access"))
-				.andExpect(jsonPath("$.tokens.refreshToken").value("refresh-token"))
+				.andExpect(jsonPath("$.tokens.refreshToken").value("rotated-token"))
 				.andExpect(jsonPath("$.tokens.tokenType").value("Bearer"))
 				.andExpect(jsonPath("$.tokens.accessTokenExpiresIn").value(1800L))
-				.andExpect(jsonPath("$.tokens.refreshTokenExpiresIn").value(604800L));
+				.andExpect(jsonPath("$.tokens.refreshTokenExpiresIn").value(42L));
 	}
 
 	@Test

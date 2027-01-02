@@ -39,7 +39,7 @@ class JwtTokenProviderTest {
 	@Test
 	@DisplayName("사용자 Access Token에서 사용자 ID를 추출한다")
 	void extractsUserIdFromAccessToken() {
-		String token = jwtTokenProvider.generateAccessToken("user-1");
+		String token = jwtTokenProvider.generateAccessToken("user-1", "session-1");
 
 		assertThat(jwtTokenProvider.validateToken(token)).isTrue();
 		assertThat(jwtTokenProvider.getUserIdFromToken(token)).isEqualTo("user-1");
@@ -58,7 +58,10 @@ class JwtTokenProviderTest {
 	@DisplayName("사용자 ID가 없는 Refresh Token은 사용자 인증 토큰으로 사용할 수 없다")
 	void rejectsRefreshTokenWithoutUserId() {
 		long earliestExpiration = Instant.now().plusMillis(UserTokenSettings.REFRESH_TOKEN_EXPIRATION_MILLIS).getEpochSecond();
-		String refreshToken = jwtTokenProvider.generateRefreshToken();
+		String refreshToken = Jwts.builder()
+				.expiration(Date.from(Instant.now().plusMillis(UserTokenSettings.REFRESH_TOKEN_EXPIRATION_MILLIS)))
+				.signWith(signingKey())
+				.compact();
 		long latestExpiration = Instant.now().plusMillis(UserTokenSettings.REFRESH_TOKEN_EXPIRATION_MILLIS).getEpochSecond();
 
 		assertThat(jwtTokenProvider.validateToken(refreshToken)).isTrue();
@@ -76,7 +79,7 @@ class JwtTokenProviderTest {
 	@Test
 	@DisplayName("변조되거나 만료된 토큰을 거절한다")
 	void rejectsTamperedAndExpiredTokens() {
-		String token = jwtTokenProvider.generateAccessToken("user-1");
+		String token = jwtTokenProvider.generateAccessToken("user-1", "session-1");
 		int signatureStart = token.lastIndexOf('.') + 1;
 		char replacement = token.charAt(signatureStart) == 'A' ? 'B' : 'A';
 		String tampered = token.substring(0, signatureStart) + replacement + token.substring(signatureStart + 1);

@@ -13,11 +13,13 @@ import com.pikume.back.user.domain.vo.Email;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 
 @Service
 @RequiredArgsConstructor
 @Slf4j
-public class UserLoginService implements LoginUseCase {
+class UserLoginService implements LoginUseCase {
 
 	private final QueryUserIdentityUseCase queryUserIdentityUseCase;
 	private final PasswordProtectionPort passwordProtectionPort;
@@ -26,16 +28,17 @@ public class UserLoginService implements LoginUseCase {
 
 	@Override
 	public LoginResult login(LoginCommand command) {
+		if (!StringUtils.hasText(command.deviceId()) || command.deviceId().length() > 255) throw new InvalidCredentialsException();
 		validateEmail(command.email());
 		var user = queryUserIdentityUseCase.queryUserIdentityByEmail(command.email())
 				.orElseThrow(InvalidCredentialsException::new);
 		if (!passwordProtectionPort.matches(command.password(), user.passwordHash())) {
 			throw new InvalidCredentialsException();
 		}
-		String accessToken = authenticationTokenPort.generateAccessToken(user.id());
+		String sessionId = java.util.UUID.randomUUID().toString();
 		String refreshToken = authenticationTokenPort.generateRefreshToken();
-		refreshSessionPort.storeSession(new RefreshSessionPort.RefreshSession(
-				user.id() + "-" + command.deviceId(), refreshToken, user.id()));
+		refreshSessionPort.startSession(user.id(), command.deviceId(), sessionId, refreshToken);
+		String accessToken = authenticationTokenPort.generateAccessToken(user.id(), sessionId);
 		log.info("event=login_completed outcome=success userId={}", user.id());
 		return new LoginResult(accessToken, refreshToken,
 				new LoginResult.UserInfo(user.id(), user.nickname(), user.avatarReference()));
