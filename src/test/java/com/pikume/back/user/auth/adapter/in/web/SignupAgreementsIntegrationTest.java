@@ -202,6 +202,11 @@ class SignupAgreementsIntegrationTest {
 		forgedAgreements.put("version", "2099-12-31");
 		forgedAgreements.put("acceptedAt", "2000-01-01T00:00:00");
 		signup.put("agreements", forgedAgreements);
+		mockMvc.perform(post("/api/auth/signup/nickname-reservations")
+					.contentType(MediaType.APPLICATION_JSON)
+					.content(objectMapper.writeValueAsString(Map.of(
+							"email", EMAIL, "emailVerificationToken", token, "nickname", "agreement-user"))))
+					.andExpect(status().isOk());
 		LocalDateTime utcBefore = LocalDateTime.now(ZoneOffset.UTC);
 		MvcResult created = mockMvc.perform(post("/api/auth/signup")
 					.contentType("application/json")
@@ -329,9 +334,12 @@ class SignupAgreementsIntegrationTest {
 
 		JsonNode successResponse = operation.path("responses").path(String.valueOf(created.getResponse().getStatus()));
 		JsonNode successContent = successResponse.path("content").path(MediaType.APPLICATION_JSON_VALUE);
-		JsonNode successSchema = resolveSchema(document, successContent.path("schema"));
+		JsonNode successSchema = resolveSchema(document, successContent.path("schema").path("anyOf").get(0));
 		assertThat(successSchema.path("properties").path("message").path("type").asText())
 				.isEqualTo("string");
+		assertThat(successSchema.path("properties").has("user")).isTrue();
+		JsonNode fallbackSchema = resolveSchema(document, successContent.path("schema").path("anyOf").get(1));
+		assertThat(fallbackSchema.path("properties").path("message").path("type").asText()).isEqualTo("string");
 		assertThat(MediaType.parseMediaType(created.getResponse().getContentType())
 				.isCompatibleWith(MediaType.APPLICATION_JSON)).isTrue();
 
