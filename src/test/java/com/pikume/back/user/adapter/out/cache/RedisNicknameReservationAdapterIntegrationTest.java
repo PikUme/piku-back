@@ -224,6 +224,36 @@ class RedisNicknameReservationAdapterIntegrationTest {
 	}
 
 	@Test
+	void verificationRejectsMalformedExpiryBeforeConflictOrExpiration() {
+		String owner = "signup:owner";
+		String target = "nickname-reservations:v1:{nickname-holds-v1}:nickname:first";
+		String ownerRecord = "nickname-reservations:v1:{nickname-holds-v1}:owner:" + owner;
+		store.reserve(owner, "first", "First");
+		Object original = template.opsForHash().get(target, "expiresAt");
+		for (String malformed : List.of("1.5", "9999999999999.5", "1e12", "9007199254740992")) {
+			template.opsForHash().put(target, "expiresAt", malformed);
+			assertThatThrownBy(() -> store.loadVerified("signup:other", "first"))
+					.isInstanceOf(NicknameReservationUnavailableException.class);
+			assertThatThrownBy(() -> store.loadVerified(owner, "first"))
+					.isInstanceOf(NicknameReservationUnavailableException.class);
+		}
+		template.opsForHash().put(target, "expiresAt", original);
+		template.opsForHash().put(ownerRecord, "expiresAt", "1.5");
+		assertThatThrownBy(() -> store.loadVerified(owner, "first"))
+				.isInstanceOf(NicknameReservationUnavailableException.class);
+
+		template.opsForHash().put(ownerRecord, "expiresAt", "2");
+		template.opsForHash().put(target, "expiresAt", "1");
+		assertThatThrownBy(() -> store.loadVerified(owner, "first"))
+				.isInstanceOf(NicknameReservationUnavailableException.class);
+		assertThat(store.loadVerified("signup:other", "first")).isEmpty();
+
+		template.opsForHash().put(ownerRecord, "expiresAt", "1");
+		assertThat(store.loadVerified(owner, "first")).isEmpty();
+		assertThat(store.loadVerified("signup:other", "first")).isEmpty();
+	}
+
+	@Test
 	void verificationChecksForeignReservationWithoutHashReadsOrRetries() {
 		store.reserve("signup:owner-a", "first", "First");
 		store.reserve("signup:owner-b", "other", "Other");

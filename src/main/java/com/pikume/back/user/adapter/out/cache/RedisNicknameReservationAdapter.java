@@ -81,34 +81,41 @@ public class RedisNicknameReservationAdapter implements NicknameReservationStore
 				end
 				return remaining == ''
 			end
+			local function millis(value)
+				if not value or not string.match(value, '^%d+$') then return nil end
+				local number = tonumber(value)
+				if not number or number > 9007199254740991 then return nil end
+				return number
+			end
 			local time = redis.call('TIME')
 			local now = time[1] * 1000 + math.floor(time[2] / 1000)
 			local ownerNicknameKey = redis.call('HGET', KEYS[2], 'nicknameKey')
 			if redis.call('EXISTS', KEYS[2]) == 1 and
 				(not ownerNicknameKey or blank(redis.call('HGET', KEYS[2], 'version'))
 				or blank(redis.call('HGET', KEYS[2], 'nickname'))
-				or not tonumber(redis.call('HGET', KEYS[2], 'expiresAt'))) then return 'INVALID' end
+				or not millis(redis.call('HGET', KEYS[2], 'expiresAt'))) then return 'INVALID' end
 			local actualOwner = redis.call('HGET', KEYS[1], 'ownerKey')
 			if blank(actualOwner) then
 				if redis.call('EXISTS', KEYS[1]) == 1 or ownerNicknameKey == ARGV[2] then return 'INVALID' end
 				return 'ABSENT'
 			end
 			local expiryText = redis.call('HGET', KEYS[1], 'expiresAt')
-			local expiry = tonumber(expiryText)
+			local expiry = millis(expiryText)
 			local version = redis.call('HGET', KEYS[1], 'version')
 			local name = redis.call('HGET', KEYS[1], 'nickname')
 			if not expiry or blank(version) or blank(name) or redis.call('HGET', KEYS[1], 'nicknameKey') ~= ARGV[2] then
 				return 'INVALID'
 			end
-			if expiry <= now then return 'ABSENT' end
 			if actualOwner ~= ARGV[1] then
 				if ownerNicknameKey == ARGV[2] then return 'INVALID' end
+				if expiry <= now then return 'ABSENT' end
 				return 'CONFLICT'
 			end
 			if redis.call('HGET', KEYS[2], 'nicknameKey') ~= ARGV[2]
 				or redis.call('HGET', KEYS[2], 'version') ~= version
 				or redis.call('HGET', KEYS[2], 'nickname') ~= name
 				or redis.call('HGET', KEYS[2], 'expiresAt') ~= expiryText then return 'INVALID' end
+			if expiry <= now then return 'ABSENT' end
 			return 'VALID|' .. version .. '|' .. expiryText .. '|' .. name
 			""", String.class);
 	private static final DefaultRedisScript<Long> RELEASE = longScript("""
