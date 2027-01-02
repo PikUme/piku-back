@@ -211,6 +211,25 @@ class AuthServiceTest {
 		}
 
 		@Test
+		@DisplayName("가입 커밋 후 인증 정리와 운영 알림이 실패해도 가입 성공을 유지한다")
+		void cleanupFailureDoesNotUndoSignup() {
+			SignUpCommand command = signUpCommand("test@piku.store", "abc@123", "테스트", 1L, "signup-proof-token");
+			given(emailVerificationStorePort.loadProof(EmailVerificationService.hash("test@piku.store"),
+					EmailVerificationService.hash("signup-proof-token")))
+					.willReturn(Optional.of(new SignupEmailProof("proof-version", "hash", LocalDateTime.now().plusMinutes(10))));
+			given(checkSignUpCharacterSelectionPort.isSelectableFixedCharacter(1L)).willReturn(true);
+			given(signUpTransactionPort.register(any(User.class), any(UserAgreementAcceptance.class)))
+					.willAnswer(invocation -> invocation.getArgument(0));
+			given(emailVerificationStorePort.removeProofIfVersionMatches(any(), any()))
+					.willThrow(new IllegalStateException());
+			org.mockito.BDDMockito.willThrow(new IllegalStateException()).given(verificationAlerts)
+					.signupProofCleanupFailed("IllegalStateException");
+
+			org.assertj.core.api.Assertions.assertThatCode(() -> authService.signUp(command)).doesNotThrowAnyException();
+			then(verificationAlerts).should().signupProofCleanupFailed("IllegalStateException");
+		}
+
+		@Test
 		@DisplayName("가입에서 검증된 선택은 하나의 UTC 시각을 가진 현재 약관 쌍으로 전달한다")
 		void acceptedSignupPassesOneUtcAgreementPairToTransaction() throws Exception {
 			LocalDateTime startedAt = LocalDateTime.now(ZoneOffset.UTC);

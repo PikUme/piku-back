@@ -1,6 +1,7 @@
 package com.pikume.back.user.auth.adapter.in.web;
 
 import com.pikume.back.global.dto.MessageResponse;
+import com.pikume.back.global.error.ValidationProblemDetail;
 import com.pikume.back.security.adapter.in.web.AuthUserResponseMapper;
 import com.pikume.back.security.adapter.in.web.AuthWebConstants;
 import com.pikume.back.security.adapter.in.web.dto.response.MobileLoginResponse;
@@ -55,7 +56,7 @@ public class MobileSignupController {
 								""")
 					})),
 			@ApiResponse(responseCode = "400", description = "잘못된 요청", content = @Content(
-					mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class))),
+					mediaType = "application/problem+json", schema = @Schema(implementation = ValidationProblemDetail.class))),
 			@ApiResponse(responseCode = "409", description = "중복 가입 정보 또는 닉네임 중복 재확인 필요", content = @Content(
 					mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class))),
 			@ApiResponse(responseCode = "503", description = "닉네임 예약 저장소를 사용할 수 없음", content = @Content(
@@ -64,7 +65,7 @@ public class MobileSignupController {
 	@io.swagger.v3.oas.annotations.parameters.RequestBody(required = true,
 			content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE, schema = @Schema(implementation = SignupRequest.class),
 					examples = @ExampleObject(name = "이메일 회원가입", value = """
-							{"email":"user@example.com","password":"example-password","nickname":"닉네임","fixedCharacterId":1,
+							{"email":"user@example.com","password":"Example123!","nickname":"닉네임","fixedCharacterId":1,
 							 "emailVerificationToken":"verification-token","agreements":{"terms":true,"privacy":true}}
 							""")))
 	@PostMapping("/signup")

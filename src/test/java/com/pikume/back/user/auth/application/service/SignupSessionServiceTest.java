@@ -9,6 +9,7 @@ import com.pikume.back.user.auth.application.port.out.PasswordProtectionPort;
 import com.pikume.back.user.auth.application.port.out.RefreshSessionPort;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.util.Optional;
 
@@ -29,7 +30,7 @@ class SignupSessionServiceTest {
 	private final RefreshSessionPort sessions = mock(RefreshSessionPort.class);
 	private final UserLoginService login = new UserLoginService(users, mock(PasswordProtectionPort.class), tokens, sessions);
 	private final SignupSessionService service = new SignupSessionService(signup, users, login);
-	private final SignUpCommand command = new SignUpCommand("user@example.com", "password", "nickname", 1L, "proof", true, true);
+	private final SignUpCommand command = new SignUpCommand("user@example.com", "Example123!", "nickname", 1L, "proof", true, true);
 
 	@Test
 	void issuesTheSameDeviceSessionAsLoginAfterSignup() {
@@ -44,7 +45,21 @@ class SignupSessionServiceTest {
 		assertThat(result.accessToken()).isEqualTo("access");
 		assertThat(result.refreshToken()).isEqualTo("refresh");
 		assertThat(result.userInfo().id()).isEqualTo("user-1");
-		then(sessions).should().startSession(eq("user-1"), eq("Phone"), anyString(), eq("refresh"));
+		ArgumentCaptor<String> sessionId = ArgumentCaptor.forClass(String.class);
+		then(sessions).should().startSession(eq("user-1"), eq("Phone"), sessionId.capture(), eq("refresh"));
+		assertThat(sessionId.getValue()).isNotBlank();
+		then(tokens).should().generateAccessToken("user-1", sessionId.getValue());
+	}
+
+	@Test
+	void mismatchedIdentityDoesNotIssueCredentials() {
+		given(signup.signUp(command)).willReturn("user-1");
+		given(users.queryUserIdentityById("user-1")).willReturn(Optional.of(
+				new UserIdentityView("user-2", "hash", "nickname", null)));
+
+		assertThat(service.signUp(command, "Phone")).isEmpty();
+		then(tokens).shouldHaveNoInteractions();
+		then(sessions).shouldHaveNoInteractions();
 	}
 
 	@Test

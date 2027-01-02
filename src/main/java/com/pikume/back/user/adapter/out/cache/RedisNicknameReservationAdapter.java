@@ -68,31 +68,32 @@ public class RedisNicknameReservationAdapter implements NicknameReservationStore
 	private static final DefaultRedisScript<String> VERIFY = stringScript("""
 			local time = redis.call('TIME')
 			local now = time[1] * 1000 + math.floor(time[2] / 1000)
+			local ownerKey = redis.call('HGET', KEYS[2], 'nicknameKey')
+			if redis.call('EXISTS', KEYS[2]) == 1 and
+				(not ownerKey or not redis.call('HGET', KEYS[2], 'version')
+				or not redis.call('HGET', KEYS[2], 'nickname')
+				or not tonumber(redis.call('HGET', KEYS[2], 'expiresAt'))) then return 'INVALID' end
 			local actualOwner = redis.call('HGET', KEYS[1], 'ownerKey')
 			if not actualOwner then
-				if redis.call('EXISTS', KEYS[1]) == 1 then return 'INVALID' end
-				if redis.call('EXISTS', KEYS[3]) == 1 then
-					local ownKey = redis.call('HGET', KEYS[3], 'nicknameKey')
-					local expiry = tonumber(redis.call('HGET', KEYS[3], 'expiresAt'))
-					if not ownKey or not expiry or not redis.call('HGET', KEYS[3], 'version')
-						or not redis.call('HGET', KEYS[3], 'nickname') then return 'INVALID' end
-					if ownKey == ARGV[2] and expiry > now then return 'INVALID' end
-				end
+				if redis.call('EXISTS', KEYS[1]) == 1 or ownerKey == ARGV[2] then return 'INVALID' end
 				return 'ABSENT'
 			end
-			if actualOwner ~= ARGV[1] then return 'RETRY' end
 			local expiryText = redis.call('HGET', KEYS[1], 'expiresAt')
 			local expiry = tonumber(expiryText)
-			if not expiry then return 'INVALID' end
 			local version = redis.call('HGET', KEYS[1], 'version')
 			local name = redis.call('HGET', KEYS[1], 'nickname')
-			if not version or not name or redis.call('HGET', KEYS[1], 'nicknameKey') ~= ARGV[2]
-				or redis.call('HGET', KEYS[2], 'nicknameKey') ~= ARGV[2]
+			if not expiry or not version or not name or redis.call('HGET', KEYS[1], 'nicknameKey') ~= ARGV[2] then
+				return 'INVALID'
+			end
+			if expiry <= now then return 'ABSENT' end
+			if actualOwner ~= ARGV[1] then
+				if ownerKey == ARGV[2] then return 'INVALID' end
+				return 'CONFLICT'
+			end
+			if redis.call('HGET', KEYS[2], 'nicknameKey') ~= ARGV[2]
 				or redis.call('HGET', KEYS[2], 'version') ~= version
 				or redis.call('HGET', KEYS[2], 'nickname') ~= name
 				or redis.call('HGET', KEYS[2], 'expiresAt') ~= expiryText then return 'INVALID' end
-			if expiry <= now then return 'ABSENT' end
-			if actualOwner ~= ARGV[3] then return 'CONFLICT' end
 			return 'VALID|' .. version .. '|' .. expiryText .. '|' .. name
 			""", String.class);
 	private static final DefaultRedisScript<Long> RELEASE = longScript("""
@@ -164,31 +165,22 @@ public class RedisNicknameReservationAdapter implements NicknameReservationStore
 
 	@Override
 	public Optional<NicknameReservationResult> loadVerified(String ownerKey, String nicknameKey) {
-		for (int attempt = 0; attempt < 3; attempt++) {
-			Map<Object, Object> target = read(nicknameRedisKey(nicknameKey), "reservation_read");
-			String targetOwner = (String) target.get("ownerKey");
-			if (!target.isEmpty() && (targetOwner == null || targetOwner.isBlank())) {
-				throw unavailable("reservation_consistency", null);
+		String result = execute(VERIFY, List.of(nicknameRedisKey(nicknameKey), ownerRedisKey(ownerKey)),
+				"reservation_read", ownerKey, nicknameKey);
+		String[] parts = result.split("[|]", 4);
+		return switch (parts[0]) {
+			case "ABSENT" -> Optional.empty();
+			case "CONFLICT" -> throw new NicknameReservationConflictException();
+			case "VALID" -> {
+				try {
+					yield Optional.of(new NicknameReservationResult(parts[3], nicknameKey, parts[1],
+							LocalDateTime.ofInstant(Instant.ofEpochMilli(Long.parseLong(parts[2])), KST)));
+				} catch (RuntimeException exception) {
+					throw unavailable("reservation_consistency", exception);
+				}
 			}
-			String reverseOwner = targetOwner == null ? ownerKey : targetOwner;
-			String result = execute(VERIFY, List.of(nicknameRedisKey(nicknameKey), ownerRedisKey(reverseOwner),
-					ownerRedisKey(ownerKey)), "reservation_read", reverseOwner, nicknameKey, ownerKey);
-			String[] parts = result.split("[|]", 4);
-			switch (parts[0]) {
-				case "ABSENT": return Optional.empty();
-				case "RETRY": continue;
-				case "CONFLICT": throw new NicknameReservationConflictException();
-				case "VALID":
-					try {
-						return Optional.of(new NicknameReservationResult(parts[3], nicknameKey, parts[1],
-								LocalDateTime.ofInstant(Instant.ofEpochMilli(Long.parseLong(parts[2])), KST)));
-					} catch (RuntimeException exception) {
-						throw unavailable("reservation_consistency", exception);
-					}
-				default: throw unavailable("reservation_consistency", null);
-			}
-		}
-		throw unavailable("reservation_consistency", null);
+			default -> throw unavailable("reservation_consistency", null);
+		};
 	}
 
 	@Override

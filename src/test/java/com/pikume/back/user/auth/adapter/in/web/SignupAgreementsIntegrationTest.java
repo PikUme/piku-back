@@ -317,6 +317,19 @@ class SignupAgreementsIntegrationTest {
 				.getContentAsString();
 		JsonNode document = objectMapper.readTree(response);
 		JsonNode operation = document.path("paths").path("/api/auth/signup").path("post");
+		for (String path : List.of("/api/auth/signup", "/api/mobile/auth/signup")) {
+			JsonNode responses = document.path("paths").path(path).path("post").path("responses");
+			JsonNode validation = responses.path("400").path("content")
+					.path(MediaType.APPLICATION_PROBLEM_JSON_VALUE).path("schema");
+			assertThat(validation.path("$ref").asText()).endsWith("/ValidationProblemDetail");
+			assertThat(resolveSchema(document, validation).path("properties").path("fieldErrors").path("type").asText())
+					.isEqualTo("object");
+			JsonNode success = responses.path("201").path("content").path(MediaType.APPLICATION_JSON_VALUE)
+					.path("schema").path("anyOf");
+			assertThat(success.size()).isEqualTo(2);
+			assertThat(resolveSchema(document, success.get(0)).path("properties").has("user")).isTrue();
+			assertThat(resolveSchema(document, success.get(1)).path("properties").has("message")).isTrue();
+		}
 
 		JsonNode requestBody = operation.path("requestBody");
 		assertThat(requestBody.path("required").asBoolean()).isTrue();

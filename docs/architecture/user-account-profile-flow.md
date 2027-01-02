@@ -30,7 +30,7 @@ flowchart LR
     class conflict failure
 ```
 
-가입 예약은 선택 사항이며, 프로필의 닉네임 변경에는 본인 점유가 필요하다. 저장 실패 시에는 인증 자격·예약을 유지하고, 커밋 후 정리 실패 시에는 성공 응답을 유지한다.
+가입에는 본인의 유효한 닉네임 예약이 필요하며, 프로필의 닉네임 변경에는 본인 점유가 필요하다. 저장 실패 시에는 인증 자격·예약을 유지하고, 커밋 후 정리 실패 시에는 성공 응답을 유지한다.
 
 ## 책임 경계
 
@@ -62,16 +62,15 @@ sequenceDiagram
     participant DB as MySQL
     participant Redis as Redis 예약 저장소
 
-    opt 가입 전 닉네임 예약 (선택)
-        Client->>App: POST /api/auth/signup/nickname-reservations<br/>이메일·인증 토큰·닉네임
-        App->>Proof: 이메일 인증 자격 확인
-        Proof-->>App: 유효한 인증 자격
-        App->>DB: 비교 키 생성·이메일 및 닉네임 중복 확인
-        DB-->>App: 비교 키·미사용 확인
-        App->>Redis: 소유자별 닉네임 예약
-        Redis-->>App: 현재 예약·고정 만료 시각
-        App-->>Client: 200 정규화 닉네임·expiresAt
-    end
+    Note over Client,Redis: 가입 전 닉네임 예약
+    Client->>App: POST /api/auth/signup/nickname-reservations<br/>이메일·인증 토큰·닉네임
+    App->>Proof: 이메일 인증 자격 확인
+    Proof-->>App: 유효한 인증 자격
+    App->>DB: 비교 키 생성·이메일 및 닉네임 중복 확인
+    DB-->>App: 비교 키·미사용 확인
+    App->>Redis: 소유자별 닉네임 예약
+    Redis-->>App: 현재 예약·고정 만료 시각
+    App-->>Client: 200 정규화 닉네임·expiresAt
 
     Client->>App: POST /api/auth/signup
     App->>Proof: 이메일 인증 자격 확인
@@ -98,7 +97,7 @@ sequenceDiagram
 ```
 
 - 가입 예약은 이메일, 해당 이메일의 `emailVerificationToken`과 닉네임을 함께 확인한다. 유효하지 않은 자격이나 계정 중복·타인 예약은 저장 전에 거절한다.
-- 가입 전 예약이 없어도 미예약·미사용 닉네임이면 가입할 수 있다.
+- 가입 전 본인의 유효한 닉네임 예약이 필요하다. 예약이 없거나 만료되면 닉네임 중복을 다시 확인한다.
 - 예약 응답의 `expiresAt`은 Asia/Seoul 기준의 시간대 없는 날짜·시간 값이다.
 - 가입 저장이 실패하면 이메일 인증 자격과 예약을 소비하지 않는다. 커밋 후에는 확인한 버전과 일치하는 기록만 정리한다.
 

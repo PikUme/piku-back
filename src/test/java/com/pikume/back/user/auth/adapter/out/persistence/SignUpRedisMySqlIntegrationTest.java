@@ -401,7 +401,9 @@ class SignUpRedisMySqlIntegrationTest {
 		LocalDateTime afterConcurrentSignup = LocalDateTime.now(ZoneOffset.UTC);
 		assertThat(outcomes).filteredOn(outcome -> outcome.errorCode() == null).hasSize(1);
 		assertThat(outcomes).filteredOn(outcome -> outcome.errorCode() != null)
-				.extracting(SignupOutcome::errorCode).containsExactly(AuthErrorCode.EMAIL_ALREADY_EXISTS);
+				.extracting(SignupOutcome::errorCode)
+				.allMatch(code -> List.of("EMAIL_ALREADY_EXISTS", "NICKNAME_ALREADY_EXISTS",
+						"NICKNAME_RESERVATION_REQUIRED").contains(code));
 
 		String winningNickname = outcomes.stream()
 				.filter(outcome -> outcome.errorCode() == null)
@@ -543,11 +545,13 @@ class SignUpRedisMySqlIntegrationTest {
 			signup.signUp(command);
 			return new SignupOutcome(command.nickname(), null);
 		} catch (AuthException exception) {
-			return new SignupOutcome(command.nickname(), exception.getErrorCode());
+			return new SignupOutcome(command.nickname(), exception.getErrorCode().name());
+		} catch (com.pikume.back.user.application.exception.NicknameReservationRequiredException exception) {
+			return new SignupOutcome(command.nickname(), "NICKNAME_RESERVATION_REQUIRED");
 		}
 	}
 
-	private record SignupOutcome(String nickname, AuthErrorCode errorCode) {
+	private record SignupOutcome(String nickname, String errorCode) {
 	}
 
 	private NicknameReservationResult reserveSignup(String email, String nickname) {

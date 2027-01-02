@@ -59,6 +59,36 @@ class RedisNicknameReservationAdapterIntegrationTest {
 	}
 
 	@Test
+	void verificationDuringReplacementDoesNotReportRedisFailure() throws Exception {
+		store.reserve("signup:owner", "first", "First");
+		var executor = Executors.newSingleThreadExecutor();
+		try {
+			var writer = executor.submit(() -> {
+				for (int i = 0; i < 100; i++) {
+					String key = i % 2 == 0 ? "second" : "first";
+					store.reserve("signup:owner", key, key);
+				}
+			});
+			for (int i = 0; i < 100; i++) {
+				store.loadVerified("signup:owner", "first");
+			}
+			writer.get(10, TimeUnit.SECONDS);
+		} finally {
+			executor.shutdownNow();
+		}
+	}
+
+	@Test
+	void verificationDistinguishesOtherOwnerFromMalformedReservation() {
+		store.reserve("signup:owner", "first", "First");
+		assertThatThrownBy(() -> store.loadVerified("signup:other", "first"))
+				.isInstanceOf(NicknameReservationConflictException.class);
+		template.opsForHash().delete("nickname-reservations:v1:{nickname-holds-v1}:owner:signup:owner", "version");
+		assertThatThrownBy(() -> store.loadVerified("signup:owner", "first"))
+				.isInstanceOf(NicknameReservationUnavailableException.class);
+	}
+
+	@Test
 	void sameOwnerSameNicknameKeepsOriginalVersionAndExpiry() {
 		NicknameReservationResult first = store.reserve("signup:owner-a", "identity-1", "Name");
 		NicknameReservationResult second = store.reserve("signup:owner-a", "identity-1", "Name");

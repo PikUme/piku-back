@@ -77,7 +77,7 @@ public class AuthController {
 								""")
 					})),
 			@ApiResponse(responseCode = "400", description = "잘못된 요청",
-					content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = org.springframework.http.ProblemDetail.class))),
+					content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ValidationProblemDetail.class))),
 			@ApiResponse(responseCode = "409", description = "중복 가입 정보 또는 닉네임 중복 재확인 필요",
 					content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = org.springframework.http.ProblemDetail.class))),
 			@ApiResponse(responseCode = "503", description = "닉네임 예약 저장소를 사용할 수 없음",
@@ -86,7 +86,7 @@ public class AuthController {
 	@io.swagger.v3.oas.annotations.parameters.RequestBody(required = true,
 			content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE, schema = @Schema(implementation = SignupRequest.class),
 					examples = @ExampleObject(name = "이메일 회원가입", value = """
-							{"email":"user@example.com","password":"example-password","nickname":"닉네임","fixedCharacterId":1,
+							{"email":"user@example.com","password":"Example123!","nickname":"닉네임","fixedCharacterId":1,
 							 "emailVerificationToken":"verification-token","agreements":{"terms":true,"privacy":true}}
 							""")))
 	@PostMapping("/signup")
