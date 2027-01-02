@@ -121,6 +121,27 @@ class RefreshSessionHttpTest {
 	}
 
 	@Test
+	void withdrawnUserCannotLogoutWithoutCookieOrReissue() throws Exception {
+		var login = post("/api/auth/login", "{\"email\":\"test@example.com\",\"password\":\"password\"}", null, null, "web");
+		String access = login.headers().firstValue("Authorization").orElseThrow();
+		String refresh = cookie(login);
+		given(users.queryUserIdentityById("http-user")).willReturn(Optional.empty());
+
+		var unauthenticated = post("/api/auth/logout", "", access, null, "web");
+		assertProblem(unauthenticated, 401, "인증이 필요합니다.",
+				"https://api.pikume.com/problems/security/unauthenticated", "/api/auth/logout");
+		assertThat(unauthenticated.headers().firstValue("Set-Cookie")).isEmpty();
+		var mismatch = post("/api/auth/logout", "", access, refresh, "web");
+		assertThat(mismatch.statusCode()).isEqualTo(409);
+		assertThat(mismatch.headers().firstValue("Set-Cookie")).isEmpty();
+		assertThat(post("/api/auth/reissue", "", null, refresh, null).statusCode()).isEqualTo(401);
+		var key = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
+		String legacy = Jwts.builder().subject("http-user").expiration(Date.from(Instant.now().plusSeconds(60)))
+				.signWith(key).compact();
+		assertThat(post("/api/auth/logout", "", "Bearer " + legacy, null, null).statusCode()).isEqualTo(401);
+	}
+
+	@Test
 	void signedLegacyAccessWithoutSessionIdCannotLogout() throws Exception {
 		var key = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
 		String legacy = Jwts.builder().subject("http-user").expiration(Date.from(Instant.now().plusSeconds(60)))

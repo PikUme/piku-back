@@ -32,11 +32,11 @@ class UserSessionService implements ReissueSessionUseCase, LogoutUseCase {
 	}
 
 	@Override
-	public boolean logout(String userId, String sessionId, String deviceId, String refreshToken, boolean expired) {
-		if (users.queryUserIdentityById(userId).isEmpty()) return false;
+	public Result logout(String userId, String sessionId, String deviceId, String refreshToken, boolean expired) {
+		if (users.queryUserIdentityById(userId).isEmpty()) return Result.USER_NOT_FOUND;
 		var matched = refreshSessionPort.revokeWeb(userId, sessionId, deviceId, refreshToken, expired);
 		if (!expired) matched.ifPresent(session -> cleanPushToken(session.userId(), session.deviceId()));
-		return matched.isPresent();
+		return matched.isPresent() ? Result.MATCHED : Result.SESSION_MISMATCH;
 	}
 
 	@Override
