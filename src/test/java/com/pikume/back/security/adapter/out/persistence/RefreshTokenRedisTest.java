@@ -15,6 +15,8 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -61,10 +63,9 @@ class RefreshTokenRedisTest {
 		assertThat(first.expiresInSeconds()).isBetween(604790L, 604800L);
 		assertThat(rotate("d", "e")).isPresent();
 		assertThat(rotate("a", "f")).isEmpty();
-		assertThat(rotate("e", "g")).isEmpty();
+		assertThat(rotate("e", "g")).isPresent();
 		assertThat(rotate("b", "h")).isPresent();
 		assertThat(rotate("c", "i")).isPresent();
-		assertThat(redis.keys("user-refresh:v1:*")).noneMatch(key -> key.contains(token("a")));
 	}
 
 	@Test
@@ -81,8 +82,75 @@ class RefreshTokenRedisTest {
 		assertThat(rotate("c", "d")).isPresent();
 		assertThat(sessions.revokeWeb("user", "new", null, token("c"), true)).isPresent();
 		assertThat(rotate("d", "e")).isPresent();
-		assertThat(sessions.revokeWeb("user", "new", null, token("c"), false)).isPresent();
+		assertThat(sessions.revokeWeb("user", "new", null, token("c"), false)).isEmpty();
+		assertThat(sessions.revokeWeb("user", "new", null, token("d"), false)).isPresent();
 		assertThat(rotate("e", "f")).isEmpty();
+	}
+
+	@Test
+	void boundedIndexesAfterRotationReloginAndRevocation() {
+		start("user", "phone", "first", "t0");
+		assertThat(redis.keys("user-refresh:v2:*")).hasSize(2);
+		for (int i = 0; i < 30; i++) {
+			assertThat(rotate("t" + i, "t" + (i + 1))).isPresent();
+			assertThat(redis.keys("user-refresh:v2:*")).hasSize(3);
+		}
+		assertThat(rotate("t0", "unused")).isEmpty();
+		assertThat(sessions.revokeByToken(token("t0"), null)).isEmpty();
+		assertThat(sessions.revokeWeb("user", "first", null, token("t0"), false)).isEmpty();
+		assertThat(rotate("t30", "t31")).isPresent();
+		start("user", "phone", "second", "fresh");
+		assertThat(redis.keys("user-refresh:v2:*")).hasSize(2);
+		assertThat(rotate("t31", "unused")).isEmpty();
+		assertThat(sessions.revokeByToken(token("t30"), null)).isEmpty();
+		assertThat(rotate("fresh", "next")).isPresent();
+		assertThat(sessions.revokeByToken(token("fresh"), null)).isPresent();
+		assertThat(redis.keys("user-refresh:v2:*")).isEmpty();
+	}
+
+	@Test
+	void storesOnlyCurrentAndPreviousSha256HashesWithoutRawTokens() throws Exception {
+		start("user", "phone", "sid", "a");
+		assertThat(rotate("a", "b")).isPresent();
+		assertThat(rotate("b", "c")).isPresent();
+
+		String oldHash = sha256(token("a"));
+		String previousHash = sha256(token("b"));
+		String currentHash = sha256(token("c"));
+		var keys = redis.keys("user-refresh:v2:*");
+		assertThat(keys).hasSize(3)
+				.contains("user-refresh:v2:{sessions}:token:" + previousHash,
+						"user-refresh:v2:{sessions}:token:" + currentHash);
+		String activeKey = keys.stream().filter(key -> key.contains(":active:")).findFirst().orElseThrow();
+		String active = redis.opsForValue().get(activeKey);
+		assertThat(active.split("\\|", -1)).hasSize(3)
+				.endsWith(currentHash, previousHash);
+
+		var values = redis.opsForValue().multiGet(keys);
+		assertThat(values).isNotNull().doesNotContainNull();
+		for (String raw : List.of(token("a"), token("b"), token("c"))) {
+			assertThat(keys).noneMatch(key -> key.contains(raw));
+			assertThat(values).noneMatch(value -> value.contains(raw));
+		}
+		assertThat(keys).noneMatch(key -> key.contains(oldHash));
+		assertThat(values).noneMatch(value -> value.contains(oldHash));
+	}
+
+	private static String sha256(String value) throws Exception {
+		return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+				.digest(value.getBytes(StandardCharsets.US_ASCII)));
+	}
+
+	@Test
+	void onlyImmediatePredecessorRevokesTheActiveFamily() {
+		start("user", "phone", "first", "a");
+		assertThat(rotate("a", "b")).isPresent();
+		assertThat(rotate("b", "c")).isPresent();
+		assertThat(rotate("a", "unused")).isEmpty();
+		assertThat(rotate("c", "d")).isPresent();
+		assertThat(rotate("c", "unused")).isEmpty();
+		assertThat(rotate("d", "unused")).isEmpty();
+		assertThat(redis.keys("user-refresh:v2:*")).isEmpty();
 	}
 
 	@Test
@@ -90,7 +158,43 @@ class RefreshTokenRedisTest {
 		start("user", "phone", "one", "a");
 		start("other", "phone", "two", "b");
 		assertThatThrownBy(() -> rotate("a", "b")).isInstanceOf(RefreshSessionStoreUnavailableException.class);
+		assertThatThrownBy(() -> rotate("a", "a")).isInstanceOf(RefreshSessionStoreUnavailableException.class);
 		assertThat(rotate("a", "c")).isPresent();
+		assertThatThrownBy(() -> rotate("c", "a")).isInstanceOf(RefreshSessionStoreUnavailableException.class);
+		assertThat(rotate("c", "d")).isPresent();
+		assertThat(rotate("b", "e")).isPresent();
+	}
+
+	@Test
+	void deniedWriteDoesNotConsumeOrLeakTokens() throws Exception {
+		start("user", "phone", "sid", "a");
+		acl("SETUSER", "refresh-test", "on", ">test-password", "~*", "+@all", "-set");
+		var config = new org.springframework.data.redis.connection.RedisStandaloneConfiguration(
+				REDIS.getHost(), REDIS.getMappedPort(6379));
+		config.setUsername("refresh-test");
+		config.setPassword(org.springframework.data.redis.connection.RedisPassword.of("test-password"));
+		var factory = new LettuceConnectionFactory(config);
+		factory.afterPropertiesSet();
+		try {
+			var restricted = new StringRedisTemplate(factory);
+			restricted.afterPropertiesSet();
+			var denied = new RefreshTokenPersistenceAdapter(restricted);
+			assertThatThrownBy(() -> denied.rotate(token("a"), token("b")))
+					.isInstanceOf(RefreshSessionStoreUnavailableException.class);
+			assertThat(redis.keys("user-refresh:v2:*")).hasSize(2);
+			assertThat(rotate("a", "c")).isPresent();
+		} finally {
+			factory.destroy();
+			acl("DELUSER", "refresh-test");
+		}
+	}
+
+	private static void acl(String... args) throws Exception {
+		var command = new java.util.ArrayList<String>(List.of("redis-cli", "ACL"));
+		command.addAll(List.of(args));
+		var result = REDIS.execInContainer(command.toArray(String[]::new));
+		assertThat(result.getExitCode()).isZero();
+		assertThat(result.getStdout()).doesNotContain("ERR");
 	}
 
 	@Test
@@ -132,6 +236,29 @@ class RefreshTokenRedisTest {
 	}
 
 	@Test
+	void oldLogoutCannotRevokeConcurrentRelogin() throws Exception {
+		var executor = Executors.newFixedThreadPool(2);
+		try {
+			for (int i = 0; i < 12; i++) {
+				String old = "old" + i;
+				String fresh = "fresh" + i;
+				start("user", "phone", "old-sid" + i, old);
+				var go = new CountDownLatch(1);
+				var login = executor.submit(() -> { go.await(); start("user", "phone", "new-" + fresh, fresh); return true; });
+				var logout = executor.submit(() -> { go.await(); return sessions.revokeByToken(token(old), "phone"); });
+				go.countDown();
+				assertThat(login.get(10, TimeUnit.SECONDS)).isTrue();
+				logout.get(10, TimeUnit.SECONDS);
+				assertThat(sessions.hasActiveSession("user", "phone")).isTrue();
+				assertThat(rotate(fresh, "next" + i)).isPresent();
+				assertThat(redis.keys("user-refresh:v2:*")).hasSize(3);
+			}
+		} finally {
+			executor.shutdownNow();
+		}
+	}
+
+	@Test
 	void independentLoginsAndAbsoluteExpiry() throws Exception {
 		var executor = Executors.newFixedThreadPool(3);
 		try {
@@ -139,7 +266,7 @@ class RefreshTokenRedisTest {
 			var b = executor.submit(() -> { start("user", "phone", "b", "b"); return true; });
 			var c = executor.submit(() -> { start("other", "Phone", "c", "c"); return true; });
 			assertThat(List.of(a.get(), b.get(), c.get())).containsOnly(true);
-			var keys = redis.keys("user-refresh:v1:*");
+			var keys = redis.keys("user-refresh:v2:*");
 			long expiry = keys.stream().mapToLong(key -> redis.getExpire(key)).min().orElseThrow();
 			assertThat(expiry).isBetween(604790L, 604800L);
 			assertThat(rotate("a", "d")).isPresent();
@@ -161,7 +288,7 @@ class RefreshTokenRedisTest {
 			try {
 				var copy = new StringRedisTemplate(factory);
 				copy.afterPropertiesSet();
-				var keys = redis.keys("user-refresh:v1:*");
+				var keys = redis.keys("user-refresh:v2:*");
 				assertThat(keys).isNotEmpty();
 				for (String key : keys) {
 					long ttl = redis.getExpire(key, TimeUnit.MILLISECONDS);
@@ -181,7 +308,7 @@ class RefreshTokenRedisTest {
 	@Test
 	void rotationKeepsTheOriginalAbsoluteExpiry() throws Exception {
 		start("user", "phone", "sid", "a");
-		var original = redis.keys("user-refresh:v1:*");
+		var original = redis.keys("user-refresh:v2:*");
 		long expiry = expiresAt(original.iterator().next());
 		assertThat(original).allMatch(key -> expiresAt(key) == expiry);
 		long startSecond = redisSecond();
@@ -191,7 +318,7 @@ class RefreshTokenRedisTest {
 
 		assertThat(rotate("a", "b")).isPresent();
 		assertThat(rotate("b", "c")).isPresent();
-		assertThat(redis.keys("user-refresh:v1:*")).allMatch(key -> expiresAt(key) == expiry);
+		assertThat(redis.keys("user-refresh:v2:*")).allMatch(key -> expiresAt(key) == expiry);
 	}
 
 	private static long redisSecond() {

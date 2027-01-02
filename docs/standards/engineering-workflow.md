@@ -3,7 +3,7 @@
 - Status: Active
 - Audience: Engineers
 - Source of Truth: Yes
-- Last Reviewed: 2026-12-30
+- Last Reviewed: 2026-12-31
 
 ## 목적
 
@@ -97,6 +97,13 @@
 - `@Nested` + `@DisplayName`으로 메서드별 그룹핑을 선호한다.
 - AssertJ (`assertThat`)를 사용한다.
 - BDDMockito (`given`, `then`)를 사용한다.
+
+### Swagger UI 검증
+
+- 새로 추가하거나 변경의 영향을 받는 각 API는 자동화 테스트와 함께 해당 버전의 개발 서버에서 Swagger UI로도 반드시 호출한다. OpenAPI 문서 조회나 스크립트를 통한 HTTP 호출만으로는 이 검증을 대신할 수 없다.
+- 필요한 인증을 적용하고 `Try it out`에서 허용된 테스트 데이터를 입력한 뒤 `Execute`로 요청을 보낸다. 실제 요청과 응답 상태 코드·본문을 API 계약과 대조한다.
+- 개발 환경에서 저장·발송 등 일부 동작을 생략하면 변경 범위에 해당하는 동작은 별도로 검증한다. API 응답만으로 저장이나 발송이 성공했다고 판단하지 않는다.
+- Swagger UI에 접근할 수 없거나 해당 API를 실행할 수 없으면 원인을 조사하고 가능한 경우 재시도한다. 실행 전까지 차단 사유와 함께 미검증으로 기록하고 나머지 검증은 계속한다.
 
 ### API 응답 테스트 규칙
 

@@ -83,6 +83,20 @@ class RefreshSessionHttpTest {
 	}
 
 	@Test
+	void webLogoutRejectsOlderCookieWithoutAffectingCurrentSession() throws Exception {
+		var login = post("/api/auth/login", "{\"email\":\"test@example.com\",\"password\":\"password\"}", null, null, "web");
+		var first = post("/api/auth/reissue", "", null, cookie(login), null);
+		var second = post("/api/auth/reissue", "", null, cookie(first), null);
+		String access = second.headers().firstValue("Authorization").orElseThrow();
+		var rejected = post("/api/auth/logout", "", access, cookie(login), null);
+		assertProblem(rejected, 409, "로그아웃할 세션이 일치하지 않습니다.",
+				"https://api.pikume.com/problems/security/session-mismatch", "/api/auth/logout");
+		assertThat(rejected.headers().firstValue("Set-Cookie")).isEmpty();
+		assertThat(post("/api/auth/logout", "", access, cookie(first), null).statusCode()).isEqualTo(200);
+		assertThat(post("/api/auth/reissue", "", null, cookie(second), null).statusCode()).isEqualTo(401);
+	}
+
+	@Test
 	void webRejectsMismatchedAndExpiredCredentialsWithoutClearingCookie() throws Exception {
 		var old = post("/api/auth/login", "{\"email\":\"test@example.com\",\"password\":\"password\"}", null, null, "web");
 		var newer = post("/api/auth/login", "{\"email\":\"test@example.com\",\"password\":\"password\"}", null, null, "web");
@@ -130,7 +144,10 @@ class RefreshSessionHttpTest {
 		assertThat(second.statusCode()).isEqualTo(200);
 		String last = json.readTree(second.body()).path("tokens").path("refreshToken").asText();
 		assertThat(post("/api/mobile/auth/logout", "{\"refreshToken\":\"" + initial + "\"}", null, null, null).statusCode()).isEqualTo(200);
-		assertThat(post("/api/mobile/auth/reissue", "{\"refreshToken\":\"" + last + "\"}", null, null, null).statusCode()).isEqualTo(401);
+		var third = post("/api/mobile/auth/reissue", "{\"refreshToken\":\"" + last + "\"}", null, null, null);
+		assertThat(third.statusCode()).isEqualTo(200);
+		assertThat(post("/api/mobile/auth/logout", "{\"refreshToken\":\"" + last + "\"}", null, null, null).statusCode()).isEqualTo(200);
+		assertThat(post("/api/mobile/auth/reissue", "{\"refreshToken\":\"" + json.readTree(third.body()).path("tokens").path("refreshToken").asText() + "\"}", null, null, null).statusCode()).isEqualTo(401);
 	}
 
 	private void assertProblem(HttpResponse<String> response, int status, String detail, String type, String instance)

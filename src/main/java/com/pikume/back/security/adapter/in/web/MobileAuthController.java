@@ -18,6 +18,8 @@ import com.pikume.back.security.adapter.in.web.dto.response.MobileReissueRespons
 import com.pikume.back.security.adapter.in.web.dto.response.MobileTokenBundle;
 import com.pikume.back.security.config.UserTokenSettings;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.enums.ParameterIn;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -44,7 +46,10 @@ public class MobileAuthController {
 	private final ProblemDetailFactory problemDetailFactory;
 	private final AuthUserResponseMapper authUserResponseMapper;
 
-	@Operation(summary = "모바일 로그인", description = "토큰을 응답 Body로 반환하는 모바일 로그인을 수행합니다.")
+	@Operation(summary = "모바일 로그인", description = "토큰을 응답 Body로 반환하는 모바일 로그인을 수행합니다.",
+			parameters = @Parameter(name = AuthWebConstants.DEVICE_ID_HEADER, in = ParameterIn.HEADER,
+					required = true, description = "로그인 기기를 구분하는 ID. 공백만 입력할 수 없으며 최대 255자입니다.",
+					schema = @Schema(type = "string", minLength = 1, maxLength = 255, pattern = ".*\\S.*")))
 	@ApiResponses(value = {
 			@ApiResponse(
 					responseCode = "200",

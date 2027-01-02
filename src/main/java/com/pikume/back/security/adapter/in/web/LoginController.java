@@ -1,6 +1,8 @@
 package com.pikume.back.security.adapter.in.web;
 
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.enums.ParameterIn;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -50,7 +52,10 @@ public class LoginController {
 	private final ProblemDetailFactory problemDetailFactory;
 	private final AuthUserResponseMapper authUserResponseMapper;
 
-	@Operation(summary = "로그인", description = "이메일과 비밀번호로 로그인을 진행하고 Access/Refresh 토큰을 발급합니다.")
+	@Operation(summary = "로그인", description = "이메일과 비밀번호로 로그인을 진행하고 Access/Refresh 토큰을 발급합니다.",
+			parameters = @Parameter(name = AuthWebConstants.DEVICE_ID_HEADER, in = ParameterIn.HEADER,
+					required = true, description = "로그인 기기를 구분하는 ID. 공백만 입력할 수 없으며 최대 255자입니다.",
+					schema = @Schema(type = "string", minLength = 1, maxLength = 255, pattern = ".*\\S.*")))
 	@ApiResponses(value = {
 			@ApiResponse(
 					responseCode = "200",
