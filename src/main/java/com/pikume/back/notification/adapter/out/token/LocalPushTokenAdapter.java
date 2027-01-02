@@ -8,6 +8,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
 import java.util.Set;
+import java.util.List;
 
 @Component
 @Profile("!prod")
@@ -33,7 +34,11 @@ public class LocalPushTokenAdapter implements
 	}
 
 	@Override
-	public void revokePushTokenForDevice(String userId, String deviceId) {
-		log.info("event=local_fcm_device_token_revoke_requested outcome=skipped userId={}", userId);
+	public List<Long> findDevicePushRegistrations(String userId, String deviceId) {
+		return List.of();
+	}
+
+	@Override
+	public void revokeDevicePushRegistrations(List<Long> ids) {
 	}
 }

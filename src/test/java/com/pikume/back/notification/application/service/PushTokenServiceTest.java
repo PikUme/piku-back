@@ -1,5 +1,7 @@
 package com.pikume.back.notification.application.service;
 
+import java.util.List;
+
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
@@ -39,9 +41,11 @@ class PushTokenServiceTest {
 	@Test
 	@DisplayName("기기별 Push Token 해제를 목적별 Port에 위임한다")
 	void revokesPushTokenForDevice() {
-		service.revokePushTokenForDevice("user-id", "device-1");
+		service.findDevicePushRegistrations("user-id", "device-1");
+		service.revokeDevicePushRegistrations(List.of(1L));
 
-		then(revokePushTokenPort).should().revokePushTokenForDevice("user-id", "device-1");
+		then(revokePushTokenPort).should().findDevicePushRegistrations("user-id", "device-1");
+		then(revokePushTokenPort).should().revokeDevicePushRegistrations(List.of(1L));
 	}
 
 	@Test
@@ -51,7 +55,7 @@ class PushTokenServiceTest {
 
 		try {
 			service.registerPushToken("user-id", "token-123", "sensitive-device-id");
-			service.revokePushTokenForDevice("user-id", "sensitive-device-id");
+			service.findDevicePushRegistrations("user-id", "sensitive-device-id");
 		} finally {
 			detachLogAppender(appender);
 		}

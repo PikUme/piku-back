@@ -48,9 +48,8 @@ class FcmTokenPersistenceAdapterIntegrationTest {
 
 		adapter.registerPushToken("user-id", "new-token", "device-1");
 
-		assertThat(fcmTokenJpaRepository.findById(existing.getId()))
-				.map(FcmToken::getToken)
-				.contains("new-token");
+		assertThat(fcmTokenJpaRepository.findById(existing.getId())).isEmpty();
+		assertThat(adapter.loadPushDeliveryTokens("user-id")).containsExactly("new-token");
 	}
 
 	@Test
@@ -97,7 +96,7 @@ class FcmTokenPersistenceAdapterIntegrationTest {
 		FcmToken existing = fcmTokenJpaRepository.saveAndFlush(
 				new FcmToken("user-id", "token-1", "device-1"));
 
-		adapter.revokePushTokenForDevice("user-id", "device-1");
+		adapter.revokeDevicePushRegistrations(adapter.findDevicePushRegistrations("user-id", "device-1"));
 
 		assertThat(fcmTokenJpaRepository.findById(existing.getId())).isEmpty();
 	}
@@ -106,8 +105,8 @@ class FcmTokenPersistenceAdapterIntegrationTest {
 	static class Configuration {
 
 		@Bean
-		FcmTokenPersistenceAdapter fcmTokenPersistenceAdapter(FcmTokenJpaRepository repository) {
-			return new FcmTokenPersistenceAdapter(repository);
+		FcmTokenPersistenceAdapter fcmTokenPersistenceAdapter(FcmTokenJpaRepository repository, PlatformTransactionManager transactions) {
+			return new FcmTokenPersistenceAdapter(repository, transactions);
 		}
 	}
 }

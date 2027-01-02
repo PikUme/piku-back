@@ -40,11 +40,11 @@ class RefreshSessionMigrationTest {
 				""", String.class));
 		tables.remove("refresh_tokens");
 
-		assertThat(Flyway.configure().dataSource(dataSource).load().migrate().migrationsExecuted).isEqualTo(1);
+		assertThat(Flyway.configure().dataSource(dataSource).target("15.2").load().migrate().migrationsExecuted).isEqualTo(1);
 		assertThat(jdbc.queryForList("""
 				SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()
 				""", String.class)).containsExactlyInAnyOrderElementsOf(tables);
 		assertThat(jdbc.queryForList("SELECT * FROM users ORDER BY id")).isEqualTo(users);
-		assertThat(Flyway.configure().dataSource(dataSource).load().migrate().migrationsExecuted).isZero();
+		assertThat(Flyway.configure().dataSource(dataSource).target("15.2").load().migrate().migrationsExecuted).isZero();
 	}
 }
