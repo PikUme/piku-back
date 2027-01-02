@@ -9,6 +9,7 @@ import com.pikume.back.user.adapter.out.crosscontext.NotificationAdapterForUser;
 import com.pikume.back.user.application.port.in.QueryUserIdentityUseCase;
 import com.pikume.back.user.auth.application.port.out.AuthenticationTokenPort;
 import com.pikume.back.user.auth.application.port.out.RefreshSessionPort;
+import com.pikume.back.user.auth.application.port.out.RevokeDevicePushTokenPort;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -46,6 +47,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @DataJpaTest(properties = {"spring.flyway.enabled=true", "spring.jpa.hibernate.ddl-auto=none"})
@@ -82,6 +85,7 @@ class DevicePushRegistrationMySqlTest {
 		push.registerPushToken("user", "same-push", "Phone");
 		push.registerPushToken("user", "other-device", "phone");
 		push.registerPushToken("other", "other-user", "Phone");
+		var oldRegistrations = push.findDevicePushRegistrations("user", "Phone");
 		var checked = new CountDownLatch(1);
 		var resume = new CountDownLatch(1);
 		RefreshSessionPort delayed = mock(RefreshSessionPort.class, delegatesTo(sessions));
@@ -100,15 +104,43 @@ class DevicePushRegistrationMySqlTest {
 			assertThat(checked.await(10, TimeUnit.SECONDS)).isTrue();
 			sessions.startSession("user", "Phone", "new-session", newToken);
 			push.registerPushToken("user", "same-push", "Phone");
+			var newRegistrations = push.findDevicePushRegistrations("user", "Phone");
+			assertThat(newRegistrations).hasSize(1).doesNotContainAnyElementsOf(oldRegistrations);
+			assertThat(push.loadPushDeliveryTokens("user")).containsExactlyInAnyOrder("same-push", "other-device");
 			resume.countDown();
 			logout.get(10, TimeUnit.SECONDS);
 			assertThat(sessions.hasActiveSession("user", "Phone")).isTrue();
-			assertThat(push.findDevicePushRegistrations("user", "Phone")).hasSize(1);
+			assertThat(push.findDevicePushRegistrations("user", "Phone")).isEqualTo(newRegistrations);
 			assertThat(push.loadPushDeliveryTokens("user")).containsExactlyInAnyOrder("same-push", "other-device");
 			assertThat(push.loadPushDeliveryTokens("other")).containsExactly("other-user");
 		} finally {
 			resume.countDown();
 			executor.shutdownNow();
+		}
+	}
+
+	@Test
+	void missingOrUnidentifiablePushRegistrationDoesNotRestoreRevokedSession() {
+		for (boolean lookupFails : List.of(false, true)) {
+			String user = lookupFails ? "lookup-failed" : "lookup-empty";
+			String refresh = token(user);
+			sessions.startSession(user, "phone", "session", refresh);
+			var pushCleanup = mock(RevokeDevicePushTokenPort.class);
+			if (lookupFails) {
+				when(pushCleanup.findDevicePushRegistrations(user, "phone"))
+						.thenThrow(new IllegalStateException("lookup failed"));
+			} else {
+				when(pushCleanup.findDevicePushRegistrations(user, "phone")).thenReturn(List.of());
+			}
+			var service = new UserSessionService(mock(AuthenticationTokenPort.class), sessions, pushCleanup,
+					mock(QueryUserIdentityUseCase.class));
+
+			service.logoutWithRefreshToken(refresh, "phone");
+
+			verify(pushCleanup).findDevicePushRegistrations(user, "phone");
+			verify(pushCleanup, never()).revokeDevicePushRegistrations(org.mockito.ArgumentMatchers.anyList());
+			assertThat(sessions.hasActiveSession(user, "phone")).isFalse();
+			assertThat(sessions.rotate(refresh, token("next-" + user))).isEmpty();
 		}
 	}
 
