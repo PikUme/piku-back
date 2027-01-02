@@ -24,7 +24,6 @@ import com.pikume.back.user.application.service.UserProfileCommandService;
 import com.pikume.back.user.application.port.out.ResolveFixedCharacterAvatarPort;
 import com.pikume.back.user.domain.vo.Nickname;
 import com.pikume.back.user.auth.adapter.out.cache.RedisEmailVerificationAdapter;
-import com.pikume.back.user.auth.application.exception.AuthErrorCode;
 import com.pikume.back.user.auth.application.exception.AuthException;
 import com.pikume.back.user.auth.application.port.out.CheckSignUpCharacterSelectionPort;
 import com.pikume.back.user.auth.application.port.out.EmailVerificationOperationsAlertPort;

@@ -66,28 +66,43 @@ public class RedisNicknameReservationAdapter implements NicknameReservationStore
 		return 'RESERVED|' .. version .. '|' .. expiresAt .. '|' .. displayName
 		""", String.class);
 	private static final DefaultRedisScript<String> VERIFY = stringScript("""
+			local function blank(value)
+				if not value then return true end
+				local remaining = string.gsub(value, '%s', '')
+				-- UTF-8 encodings of Java String.isBlank whitespace outside Lua %s.
+				for _, whitespace in ipairs({
+					string.char(28), string.char(29), string.char(30), string.char(31),
+					string.char(225,154,128), string.char(226,128,128), string.char(226,128,129), string.char(226,128,130),
+					string.char(226,128,131), string.char(226,128,132), string.char(226,128,133), string.char(226,128,134),
+					string.char(226,128,136), string.char(226,128,137), string.char(226,128,138), string.char(226,128,168),
+					string.char(226,128,169), string.char(226,129,159), string.char(227,128,128)
+				}) do
+					remaining = string.gsub(remaining, whitespace, '')
+				end
+				return remaining == ''
+			end
 			local time = redis.call('TIME')
 			local now = time[1] * 1000 + math.floor(time[2] / 1000)
-			local ownerKey = redis.call('HGET', KEYS[2], 'nicknameKey')
+			local ownerNicknameKey = redis.call('HGET', KEYS[2], 'nicknameKey')
 			if redis.call('EXISTS', KEYS[2]) == 1 and
-				(not ownerKey or not redis.call('HGET', KEYS[2], 'version')
-				or not redis.call('HGET', KEYS[2], 'nickname')
+				(not ownerNicknameKey or blank(redis.call('HGET', KEYS[2], 'version'))
+				or blank(redis.call('HGET', KEYS[2], 'nickname'))
 				or not tonumber(redis.call('HGET', KEYS[2], 'expiresAt'))) then return 'INVALID' end
 			local actualOwner = redis.call('HGET', KEYS[1], 'ownerKey')
-			if not actualOwner then
-				if redis.call('EXISTS', KEYS[1]) == 1 or ownerKey == ARGV[2] then return 'INVALID' end
+			if blank(actualOwner) then
+				if redis.call('EXISTS', KEYS[1]) == 1 or ownerNicknameKey == ARGV[2] then return 'INVALID' end
 				return 'ABSENT'
 			end
 			local expiryText = redis.call('HGET', KEYS[1], 'expiresAt')
 			local expiry = tonumber(expiryText)
 			local version = redis.call('HGET', KEYS[1], 'version')
 			local name = redis.call('HGET', KEYS[1], 'nickname')
-			if not expiry or not version or not name or redis.call('HGET', KEYS[1], 'nicknameKey') ~= ARGV[2] then
+			if not expiry or blank(version) or blank(name) or redis.call('HGET', KEYS[1], 'nicknameKey') ~= ARGV[2] then
 				return 'INVALID'
 			end
 			if expiry <= now then return 'ABSENT' end
 			if actualOwner ~= ARGV[1] then
-				if ownerKey == ARGV[2] then return 'INVALID' end
+				if ownerNicknameKey == ARGV[2] then return 'INVALID' end
 				return 'CONFLICT'
 			end
 			if redis.call('HGET', KEYS[2], 'nicknameKey') ~= ARGV[2]

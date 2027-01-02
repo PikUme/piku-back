@@ -198,9 +198,9 @@ class AuthServiceTest {
 			given(passwordProtectionPort.protect("abc@123")).willReturn("encodedPw");
 			given(checkSignUpCharacterSelectionPort.isSelectableFixedCharacter(1L)).willReturn(true);
 			given(signUpTransactionPort.register(any(User.class), any(UserAgreementAcceptance.class)))
-					.willAnswer(invocation -> invocation.getArgument(0));
+					.willReturn(new User("user-id", "test@piku.store", "encodedPw", "테스트", 1L));
 
-			authService.signUp(dto);
+			assertThat(authService.signUp(dto)).isEqualTo("user-id");
 
 			then(signUpTransactionPort).should().register(argThat(user ->
 					Long.valueOf(1L).equals(user.getCharacterId()) && "테스트".equals(user.getNickname())),
