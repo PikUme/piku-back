@@ -4,5 +4,5 @@ import com.pikume.back.user.auth.application.dto.SignUpCommand;
 
 public interface SignUpUseCase {
 
-	void signUp(SignUpCommand command);
+	String signUp(SignUpCommand command);
 }

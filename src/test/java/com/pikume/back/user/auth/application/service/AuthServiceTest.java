@@ -100,8 +100,9 @@ class AuthServiceTest {
 	@BeforeEach
 	void configureNicknameWritePorts() {
 		lenient().when(nicknameIdentityPort.keyFor(any())).thenReturn("nickname-key");
-		lenient().when(nicknameReservationStorePort.isReservedByOther(any(), any())).thenReturn(false);
-		lenient().when(nicknameReservationStorePort.load(any())).thenReturn(Optional.empty());
+		lenient().when(nicknameReservationStorePort.loadVerified(any(), any())).thenAnswer(invocation ->
+				Optional.of(new com.pikume.back.user.application.dto.NicknameReservationResult(
+						"테스트", invocation.getArgument(1), "hold-version", LocalDateTime.now().plusMinutes(10))));
 	}
 
 	@Nested
@@ -169,6 +170,22 @@ class AuthServiceTest {
 			then(checkUserUniquenessPort).shouldHaveNoInteractions();
 			then(passwordProtectionPort).shouldHaveNoInteractions();
 			then(recordUserAccountPort).shouldHaveNoInteractions();
+		}
+
+		@Test
+		@DisplayName("본인의 닉네임 예약이 없으면 회원과 동의 이력을 저장하지 않는다")
+		void rejectsMissingNicknameReservation() {
+			SignUpCommand command = signUpCommand("test@piku.store", "abc@123", "테스트", 1L, "signup-proof-token");
+			given(emailVerificationStorePort.loadProof(EmailVerificationService.hash("test@piku.store"),
+					EmailVerificationService.hash("signup-proof-token")))
+					.willReturn(Optional.of(new SignupEmailProof("proof-version", "hash", LocalDateTime.now().plusMinutes(10))));
+			given(checkSignUpCharacterSelectionPort.isSelectableFixedCharacter(1L)).willReturn(true);
+			given(nicknameReservationStorePort.loadVerified(any(), any())).willReturn(Optional.empty());
+
+			assertThatThrownBy(() -> authService.signUp(command))
+					.isInstanceOf(com.pikume.back.user.application.exception.NicknameReservationRequiredException.class);
+			then(signUpTransactionPort).shouldHaveNoInteractions();
+			then(emailVerificationStorePort).should(never()).removeProofIfVersionMatches(any(), any());
 		}
 
 		@Test

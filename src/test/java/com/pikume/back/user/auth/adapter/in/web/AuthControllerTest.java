@@ -18,7 +18,7 @@ import com.pikume.back.global.error.ProblemDetailFactory;
 import com.pikume.back.global.exception.GlobalExceptionHandler;
 import com.pikume.back.user.adapter.in.web.UserExceptionHandler;
 import com.pikume.back.user.auth.application.port.in.ResetPasswordUseCase;
-import com.pikume.back.user.auth.application.port.in.SignUpUseCase;
+import com.pikume.back.user.auth.application.port.in.SignUpWithSessionUseCase;
 import com.pikume.back.user.auth.application.port.in.VerifyEmailUseCase;
 import com.pikume.back.user.auth.application.port.in.EmailVerificationUseCase;
 import com.pikume.back.user.auth.application.port.in.QueryAllowedEmailUseCase;
@@ -40,7 +40,6 @@ import java.util.Objects;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
-import static org.mockito.BDDMockito.doNothing;
 import static org.mockito.BDDMockito.then;
 import static org.mockito.BDDMockito.willThrow;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -56,7 +55,7 @@ class AuthControllerTest {
 	private AuthController authController;
 
 	@Mock
-	private SignUpUseCase signUpUseCase;
+	private SignUpWithSessionUseCase signUpUseCase;
 
 	@Mock
 	private VerifyEmailUseCase verifyEmailUseCase;
@@ -77,6 +76,7 @@ class AuthControllerTest {
 	void setUp() {
 		authController = new AuthController(
 				signUpUseCase,
+				org.mockito.Mockito.mock(com.pikume.back.security.adapter.in.web.AuthUserResponseMapper.class),
 				verifyEmailUseCase,
 				emailVerificationUseCase,
 				resetPasswordUseCase,
@@ -295,7 +295,6 @@ class AuthControllerTest {
 	@DisplayName("POST /api/auth/signup은 성공 시 MessageResponse를 반환한다")
 	void signupReturnsMessageResponseWhenSuccessful() throws Exception {
 		SignupRequest request = signupRequest("user@example.com", "abc@123", "pikume", 1L);
-		doNothing().when(signUpUseCase).signUp(any(SignUpCommand.class));
 
 		mockMvc.perform(post("/api/auth/signup")
 						.contentType(MediaType.APPLICATION_JSON)
@@ -452,7 +451,7 @@ class AuthControllerTest {
 		SignupRequest request = signupRequest("user@example.com", "abc@123", "pikume", 1L);
 		willThrow(new AuthException(AuthErrorCode.EMAIL_ALREADY_EXISTS))
 				.given(signUpUseCase)
-				.signUp(any(SignUpCommand.class));
+				.signUp(any(SignUpCommand.class), any());
 
 		mockMvc.perform(post("/api/auth/signup")
 						.contentType(MediaType.APPLICATION_JSON)
@@ -471,7 +470,7 @@ class AuthControllerTest {
 		SignupRequest request = signupRequest("user@example.com", "abc@123", "pikume", 1L);
 		willThrow(new AuthException(AuthErrorCode.INVALID_EMAIL))
 				.given(signUpUseCase)
-				.signUp(any(SignUpCommand.class));
+				.signUp(any(SignUpCommand.class), any());
 
 		mockMvc.perform(post("/api/auth/signup")
 						.contentType(MediaType.APPLICATION_JSON)
@@ -489,7 +488,7 @@ class AuthControllerTest {
 		SignupRequest request = signupRequest("user@example.com", "abc@123", "pikume", 1L);
 		willThrow(new AuthException(AuthErrorCode.INVALID_PASSWORD))
 				.given(signUpUseCase)
-				.signUp(any(SignUpCommand.class));
+				.signUp(any(SignUpCommand.class), any());
 
 		mockMvc.perform(post("/api/auth/signup")
 						.contentType(MediaType.APPLICATION_JSON)
@@ -507,7 +506,7 @@ class AuthControllerTest {
 		SignupRequest request = signupRequest("user@example.com", "abc@123", "pikume", 999L);
 		willThrow(new AuthException(AuthErrorCode.FIXED_CHARACTER_NOT_FOUND))
 				.given(signUpUseCase)
-				.signUp(any(SignUpCommand.class));
+				.signUp(any(SignUpCommand.class), any());
 
 		mockMvc.perform(post("/api/auth/signup")
 						.contentType(MediaType.APPLICATION_JSON)
@@ -541,7 +540,7 @@ class AuthControllerTest {
 
 	private void assertSignupDelegated(SignupRequest request) {
 		ArgumentCaptor<SignUpCommand> command = ArgumentCaptor.forClass(SignUpCommand.class);
-		then(signUpUseCase).should().signUp(command.capture());
+		then(signUpUseCase).should().signUp(command.capture(), any());
 		assertThat(matchesSubmittedFields(command.getValue(), request)).isTrue();
 		assertThat(command.getValue().termsAccepted()).isTrue();
 		assertThat(command.getValue().privacyAccepted()).isTrue();

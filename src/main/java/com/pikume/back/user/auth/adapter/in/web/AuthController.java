@@ -1,6 +1,9 @@
 package com.pikume.back.user.auth.adapter.in.web;
 
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.enums.ParameterIn;
+import io.swagger.v3.oas.annotations.media.ExampleObject;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -15,7 +18,14 @@ import org.springframework.web.bind.annotation.*;
 import com.pikume.back.global.dto.MessageResponse;
 import com.pikume.back.global.error.ValidationProblemDetail;
 import com.pikume.back.user.auth.application.port.in.ResetPasswordUseCase;
-import com.pikume.back.user.auth.application.port.in.SignUpUseCase;
+import com.pikume.back.user.auth.application.port.in.SignUpWithSessionUseCase;
+import com.pikume.back.security.adapter.in.web.AuthUserResponseMapper;
+import com.pikume.back.security.adapter.in.web.AuthWebConstants;
+import com.pikume.back.security.adapter.in.web.RefreshCookie;
+import com.pikume.back.security.adapter.in.web.dto.response.LoginResponse;
+import io.swagger.v3.oas.annotations.headers.Header;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpHeaders;
 import com.pikume.back.user.auth.application.port.in.VerifyEmailUseCase;
 import com.pikume.back.user.auth.application.port.in.EmailVerificationUseCase;
 import com.pikume.back.user.auth.domain.vo.VerificationType;
@@ -34,32 +44,71 @@ import com.pikume.back.user.auth.adapter.in.web.dto.response.SignupVerificationE
 import java.util.List;
 import java.util.Map;
 
+@Slf4j
 @Tag(name = "Auth", description = "회원가입/이메일 인증 관련 API")
 @RestController
 @RequestMapping("/api/auth")
 @RequiredArgsConstructor
 public class AuthController {
 
-	private final SignUpUseCase signUpUseCase;
+	private final SignUpWithSessionUseCase signUpWithSessionUseCase;
+	private final AuthUserResponseMapper authUserResponseMapper;
 	private final VerifyEmailUseCase verifyEmailUseCase;
 	private final EmailVerificationUseCase emailVerificationUseCase;
 	private final ResetPasswordUseCase resetPasswordUseCase;
 	private final QueryAllowedEmailUseCase queryAllowedEmailUseCase;
 
-	@Operation(summary = "회원가입", description = "이메일, 비밀번호, 닉네임으로 회원가입을 진행합니다.")
+	@Operation(summary = "회원가입", description = "가입 전에 인증된 이메일로 닉네임을 예약해야 합니다. 가입 후 Device-Id가 있으면 로그인과 같은 Authorization 헤더와 갱신 쿠키를 반환합니다. 세션 발급 실패 또는 Device-Id 누락 시 가입 성공 메시지만 반환합니다.", parameters = @Parameter(name = AuthWebConstants.DEVICE_ID_HEADER, in = ParameterIn.HEADER,
+			description = "로그인 기기 ID. 공백만 입력할 수 없으며 최대 255자입니다.",
+			schema = @Schema(type = "string", minLength = 1, maxLength = 255, pattern = ".*\\S.*")))
 	@ApiResponses(value = {
-			@ApiResponse(responseCode = "201", description = "회원가입 성공",
-					content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
-							schema = @Schema(implementation = MessageResponse.class))),
+			@ApiResponse(responseCode = "201", description = "회원가입 성공. 세션이 발급되면 사용자와 토큰 헤더 및 쿠키를 반환합니다.",
+					headers = {
+							@Header(name = "Authorization", description = "Bearer Access Token", schema = @Schema(type = "string")),
+							@Header(name = "Set-Cookie", description = "HttpOnly Refresh Token 쿠키", schema = @Schema(type = "string"))
+					},
+					content = @Content(mediaType = "application/json",
+							schema = @Schema(anyOf = {LoginResponse.class, MessageResponse.class}), examples = {
+						@ExampleObject(name = "세션 발급 성공", value = """
+								{"message":"회원가입 성공","user":{"id":"user-1","nickname":"닉네임","avatarUrl":null}}
+								"""),
+						@ExampleObject(name = "가입 후 세션 발급 실패", value = """
+								{"message":"회원가입 성공"}
+								""")
+					})),
 			@ApiResponse(responseCode = "400", description = "잘못된 요청",
-					content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE,
-							schema = @Schema(implementation = ValidationProblemDetail.class)))
+					content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = org.springframework.http.ProblemDetail.class))),
+			@ApiResponse(responseCode = "409", description = "중복 가입 정보 또는 닉네임 중복 재확인 필요",
+					content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = org.springframework.http.ProblemDetail.class))),
+			@ApiResponse(responseCode = "503", description = "닉네임 예약 저장소를 사용할 수 없음",
+					content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = org.springframework.http.ProblemDetail.class)))
 	})
+	@io.swagger.v3.oas.annotations.parameters.RequestBody(required = true,
+			content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE, schema = @Schema(implementation = SignupRequest.class),
+					examples = @ExampleObject(name = "이메일 회원가입", value = """
+							{"email":"user@example.com","password":"example-password","nickname":"닉네임","fixedCharacterId":1,
+							 "emailVerificationToken":"verification-token","agreements":{"terms":true,"privacy":true}}
+							""")))
 	@PostMapping("/signup")
-	public ResponseEntity<?> signup(@Valid @RequestBody SignupRequest dto) {
-		signUpUseCase.signUp(new SignUpCommand(
+	public ResponseEntity<?> signup(@Valid @RequestBody SignupRequest dto,
+			@RequestHeader(value = AuthWebConstants.DEVICE_ID_HEADER, required = false) String deviceId) {
+		var session = signUpWithSessionUseCase.signUp(new SignUpCommand(
 				dto.getEmail(), dto.getPassword(), dto.getNickname(), dto.getFixedCharacterId(),
-				dto.getEmailVerificationToken(), dto.termsAccepted(), dto.privacyAccepted()));
+				dto.getEmailVerificationToken(), dto.termsAccepted(), dto.privacyAccepted()), deviceId);
+		try {
+			if (session.isPresent()) {
+				var result = session.get();
+				var response = new LoginResponse("회원가입 성공",
+						authUserResponseMapper.toDisplayUserInfo(result.userInfo()));
+				return ResponseEntity.status(HttpStatus.CREATED)
+						.header(HttpHeaders.AUTHORIZATION, AuthWebConstants.BEARER_PREFIX + result.accessToken())
+						.header(HttpHeaders.SET_COOKIE, RefreshCookie.create(result.refreshToken()).toString())
+						.body(response);
+			}
+		} catch (RuntimeException exception) {
+			log.error("event=signup_response outcome=failed stage=response_mapping errorType={}",
+					exception.getClass().getSimpleName());
+		}
 		return ResponseEntity.status(HttpStatus.CREATED).body(new MessageResponse("회원가입 성공"));
 	}
 

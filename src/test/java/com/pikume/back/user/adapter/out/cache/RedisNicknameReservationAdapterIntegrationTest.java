@@ -377,7 +377,7 @@ class RedisNicknameReservationAdapterIntegrationTest {
 		store.reserve("user:owner-a", "identity-1", "Name");
 		template.opsForHash().delete("nickname-reservations:v1:{nickname-holds-v1}:nickname:identity-1", "version");
 
-		assertThatThrownBy(() -> store.isReservedByOther("identity-1", "user:owner-b"))
+		assertThatThrownBy(() -> store.loadVerified("user:owner-b", "identity-1"))
 				.isInstanceOf(NicknameReservationUnavailableException.class);
 	}
 

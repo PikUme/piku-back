@@ -1,6 +1,7 @@
 package com.pikume.back.user.auth.application.service;
 
 import com.pikume.back.user.application.port.in.QueryUserIdentityUseCase;
+import com.pikume.back.user.application.dto.UserIdentityView;
 import com.pikume.back.user.auth.application.dto.LoginCommand;
 import com.pikume.back.user.auth.application.dto.LoginResult;
 import com.pikume.back.user.auth.application.exception.InvalidCredentialsException;
@@ -35,10 +36,14 @@ class UserLoginService implements LoginUseCase {
 		if (!passwordProtectionPort.matches(command.password(), user.passwordHash())) {
 			throw new InvalidCredentialsException();
 		}
+		return issue(user, command.deviceId());
+	}
+
+	LoginResult issue(UserIdentityView user, String deviceId) {
 		String sessionId = java.util.UUID.randomUUID().toString();
 		String refreshToken = authenticationTokenPort.generateRefreshToken();
-		refreshSessionPort.startSession(user.id(), command.deviceId(), sessionId, refreshToken);
 		String accessToken = authenticationTokenPort.generateAccessToken(user.id(), sessionId);
+		refreshSessionPort.startSession(user.id(), deviceId, sessionId, refreshToken);
 		log.info("event=login_completed outcome=success userId={}", user.id());
 		return new LoginResult(accessToken, refreshToken,
 				new LoginResult.UserInfo(user.id(), user.nickname(), user.avatarReference()));

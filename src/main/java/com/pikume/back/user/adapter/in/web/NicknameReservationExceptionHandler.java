@@ -4,7 +4,9 @@ import com.pikume.back.global.error.ProblemDetailFactory;
 import com.pikume.back.user.adapter.in.web.problem.NicknameReservationProblemType;
 import com.pikume.back.user.auth.adapter.in.web.SignupNicknameReservationController;
 import com.pikume.back.user.auth.adapter.in.web.AuthController;
+import com.pikume.back.user.auth.adapter.in.web.MobileSignupController;
 import com.pikume.back.user.application.exception.NicknameReservationConflictException;
+import com.pikume.back.user.application.exception.NicknameReservationRequiredException;
 import com.pikume.back.user.application.exception.NicknameReservationTokenInvalidException;
 import com.pikume.back.user.application.exception.SignupEmailAlreadyExistsException;
 import com.pikume.back.user.application.exception.NicknameReservationUnavailableException;
@@ -18,11 +20,17 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 @Slf4j
-@RestControllerAdvice(assignableTypes = {SignupNicknameReservationController.class, AuthController.class, UserController.class})
+@RestControllerAdvice(assignableTypes = {SignupNicknameReservationController.class, AuthController.class, MobileSignupController.class, UserController.class})
 @RequiredArgsConstructor
 public class NicknameReservationExceptionHandler {
 
 	private final ProblemDetailFactory problems;
+
+	@ExceptionHandler(NicknameReservationRequiredException.class)
+	public ResponseEntity<ProblemDetail> handleRequired(
+			NicknameReservationRequiredException exception, HttpServletRequest request) {
+		return problem(NicknameReservationProblemType.REQUIRED, "닉네임 중복을 다시 확인해 주세요.", request);
+	}
 
 	@ExceptionHandler(NicknameReservationTokenInvalidException.class)
 	public ResponseEntity<ProblemDetail> handleInvalidToken(
@@ -57,6 +65,7 @@ public class NicknameReservationExceptionHandler {
 			NicknameReservationProblemType type, String detail, HttpServletRequest request) {
 		ProblemDetail problem = problems.create(type, detail, request.getRequestURI());
 		problem.setProperty("code", switch (type) {
+			case REQUIRED -> "NICKNAME_RESERVATION_REQUIRED";
 			case TOKEN_INVALID -> "TOKEN_INVALID";
 			case EMAIL_ALREADY_EXISTS -> "EMAIL_ALREADY_EXISTS";
 			case NICKNAME_CONFLICT -> "NICKNAME_CONFLICT";
