@@ -213,7 +213,7 @@ class LoginControllerTest {
 		request.addHeader(AuthWebConstants.DEVICE_ID_HEADER, "ios");
 		given(jwtTokenProvider.verifyLogoutToken("Bearer access")).willReturn(java.util.Optional.of(
 				new com.pikume.back.security.adapter.out.token.JwtTokenProvider.LogoutClaims("user1", "sid", false)));
-		given(logoutUseCase.logout("user1", "sid", "ios", null, false)).willReturn(true);
+		given(logoutUseCase.logout("user1", "sid", "ios", null, false)).willReturn(LogoutUseCase.Result.MATCHED);
 
 		ResponseEntity<?> response = loginController.logout(request);
 

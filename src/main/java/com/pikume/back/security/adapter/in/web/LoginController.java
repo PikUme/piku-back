@@ -173,12 +173,15 @@ public class LoginController {
 		if (identity.expired() && cookie == null) {
 			return buildProblem(SecurityProblemType.UNAUTHENTICATED, "인증이 필요합니다.", request);
 		}
-		if (identity.sessionId() == null || identity.sessionId().isBlank()) {
-			return buildProblem(SecurityProblemType.SESSION_MISMATCH, "로그아웃할 세션을 확인할 수 없습니다.", request);
-		}
-		boolean matched = logoutUseCase.logout(identity.userId(), identity.sessionId(),
+		var result = logoutUseCase.logout(identity.userId(), identity.sessionId(),
 				request.getHeader(AuthWebConstants.DEVICE_ID_HEADER), cookie, identity.expired());
-		if (!matched) {
+		if (result == LogoutUseCase.Result.USER_NOT_FOUND && cookie == null) {
+			return buildProblem(SecurityProblemType.UNAUTHENTICATED, "인증이 필요합니다.", request);
+		}
+		if (result != LogoutUseCase.Result.MATCHED) {
+			if (identity.sessionId() == null || identity.sessionId().isBlank()) {
+				return buildProblem(SecurityProblemType.SESSION_MISMATCH, "로그아웃할 세션을 확인할 수 없습니다.", request);
+			}
 			return buildProblem(SecurityProblemType.SESSION_MISMATCH, "로그아웃할 세션이 일치하지 않습니다.", request);
 		}
 		if (identity.expired()) {
